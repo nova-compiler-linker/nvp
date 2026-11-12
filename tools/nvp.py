@@ -126,7 +126,8 @@ class Package:
     def source_digest(self) -> str:
         digest = hashlib.sha256()
         for path in sorted(self.root.rglob("*")):
-            if not path.is_file() or ".nvp" in path.parts or "build" in path.parts:
+            if (not path.is_file() or ".nvp" in path.parts or "build" in path.parts
+                    or path.name == "nvp.lock"):
                 continue
             digest.update(path.relative_to(self.root).as_posix().encode())
             digest.update(path.read_bytes())
