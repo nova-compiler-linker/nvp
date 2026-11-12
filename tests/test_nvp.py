@@ -88,6 +88,22 @@ class NvpTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("NVP-E-LOCK", result.stderr)
 
+    def test_locked_resolve_rejects_manifest_drift_without_rewriting_lock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            initial = run_nvp("resolve", "--manifest", str(root / "nvp.toml"))
+            self.assertEqual(initial.returncode, 0, initial.stderr)
+            lock = root / "nvp.lock"
+            original_lock = lock.read_bytes()
+            manifest = root / "nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8").replace("0.1.0", "0.2.0"),
+                                encoding="utf-8")
+            result = run_nvp("resolve", "--frozen", "--manifest", str(manifest))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("NVP-E-LOCK", result.stderr)
+            self.assertEqual(lock.read_bytes(), original_lock)
+
     def test_build_prepares_plan_but_never_claims_executable(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -212,6 +228,23 @@ class NvpTest(unittest.TestCase):
             frozen = run_nvp("resolve", "--frozen", "--manifest", str(manifest))
             self.assertEqual(frozen.returncode, 0, frozen.stderr)
             self.assertEqual((app / "nvp.lock").read_text(encoding="utf-8"), locked_text)
+
+    def test_clean_cache_preserves_manifest_and_lock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            resolved = run_nvp("resolve", "--manifest", str(root / "nvp.toml"))
+            self.assertEqual(resolved.returncode, 0, resolved.stderr)
+            lock = root / "nvp.lock"
+            before = lock.read_bytes()
+            cache = root / ".nvp/cache"
+            cache.mkdir(parents=True)
+            (cache / "sentinel").write_text("cache", encoding="utf-8")
+            cleaned = run_nvp("clean", "--cache", "--manifest", str(root / "nvp.toml"))
+            self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
+            self.assertFalse(cache.exists())
+            self.assertEqual(lock.read_bytes(), before)
+            self.assertTrue((root / "nvp.toml").is_file())
 
     def test_registry_rejects_archive_traversal(self):
         with tempfile.TemporaryDirectory() as temporary:
