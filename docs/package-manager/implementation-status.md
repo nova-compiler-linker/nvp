@@ -11,6 +11,8 @@
 - path 依赖和包级依赖图；
 - 精确版本、`^`、`~`、比较运算符和逗号区间；
 - 包依赖循环、同名不同版本和不满足约束的拒绝；
+- 本地 registry index（`format: 1` JSON）、按 SemVer 选择最高兼容版本、归档 SHA-256 校验和离线内容缓存；
+- tar 包安全解压：拒绝绝对路径、`..`、硬链接/特殊文件及越界符号链接，并限制文件数/文件大小/总大小；
 - 内容摘要、稳定 `nvp.lock` 和原子文件写入；
 - `nvp list`、`nvp tree`、`nvp clean`；
 - `nvp build` 的锁校验、显式模块发现、`nvc` 编译编排和
@@ -22,13 +24,13 @@
 
 ## 当前明确未实现
 
-- registry 下载、签名验证和远程索引；
+- 远程 registry 下载、签名验证和信任根；
 - Git source 获取；
-- 内容寻址下载缓存和归档解压；
+- 增量编译产物缓存；
 - 原生包 C/C++ 编译；
 - backend `.o` 生成编排；
 - `nvld`、ELF 符号解析、重定位、Runtime 链接；
-- `nvp run`、`publish`、`update`、`add`、`remove`；
+- `nvp run`、`publish`、`update`、`add`、`remove`、`fetch`；
 - 正式 package registry/lock schema 的跨工具兼容冻结。
 
 因此当前 `nvp build` 的产品含义是：解析、锁定并可选调用现有 `nvc` 生成

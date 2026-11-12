@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import json
+import hashlib
 import os
+import tarfile
 import subprocess
 import tempfile
 import unittest
@@ -103,6 +105,68 @@ class NvpTest(unittest.TestCase):
             result = run_nvp("resolve", "--manifest", str(root / "app" / "nvp.toml"))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("escapes the project root", result.stderr)
+
+    def make_registry(self, root, package_name="dep", version="1.2.0", malicious=False):
+        registry = root / "registry"
+        registry.mkdir(parents=True)
+        package = root / "archive-package"
+        self.make_package(package, package_name, version)
+        archive = registry / "dep.tar.gz"
+        with tarfile.open(archive, "w:gz") as stream:
+            if malicious:
+                import io
+                member = tarfile.TarInfo("../escape")
+                member.size = 1
+                stream.addfile(member, io.BytesIO(b"x"))
+            else:
+                for path in package.rglob("*"):
+                    if path.is_file():
+                        stream.add(path, arcname=path.relative_to(package))
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (registry / "index.json").write_text(json.dumps({
+            "format": 1,
+            "packages": {package_name: [{
+                "version": version, "archive": "dep.tar.gz", "sha256": digest,
+                "target": "x86_64-unknown-linux-gnu", "abi": "nova-runtime-v1",
+                "kind": "nova",
+            }]},
+        }), encoding="utf-8")
+        return registry
+
+    def test_local_registry_resolves_and_caches_verified_archive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            registry = self.make_registry(root)
+            app = root / "app"
+            self.make_package(app, "app")
+            (app / "nvp.toml").write_text(
+                (app / "nvp.toml").read_text(encoding="utf-8") +
+                '\n[registries.default]\nindex = "../registry/index.json"\n'
+                '\n[dependencies]\ndep = { version = "^1.0.0", registry = "default" }\n',
+                encoding="utf-8",
+            )
+            result = run_nvp("resolve", "--manifest", str(app / "nvp.toml"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('"version": "1.2.0"', result.stdout)
+            self.assertTrue((app / ".nvp/cache/sha256").is_dir())
+            offline = run_nvp("resolve", "--offline", "--manifest", str(app / "nvp.toml"))
+            self.assertEqual(offline.returncode, 0, offline.stderr)
+
+    def test_registry_rejects_archive_traversal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_registry(root, malicious=True)
+            app = root / "app"
+            self.make_package(app, "app")
+            (app / "nvp.toml").write_text(
+                (app / "nvp.toml").read_text(encoding="utf-8") +
+                '\n[registries.default]\nindex = "../registry/index.json"\n'
+                '\n[dependencies]\ndep = { version = "^1.0.0", registry = "default" }\n',
+                encoding="utf-8",
+            )
+            result = run_nvp("resolve", "--manifest", str(app / "nvp.toml"))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unsafe archive path", result.stderr)
 
 
 if __name__ == "__main__":

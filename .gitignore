@@ -2,6 +2,7 @@
 /build/
 /build-*/
 /.cache/
+/.nvp/cache/
 .DS_Store
 /CMakeUserPresets.json
 /.vscode/

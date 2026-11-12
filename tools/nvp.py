@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import hashlib
 import json
 import os
@@ -12,6 +14,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tarfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -108,6 +112,7 @@ class Dependency:
     path: Path | None = None
     kind: str = "nova"
     source: str = "path"
+    registry: str | None = None
 
 
 @dataclass
@@ -201,6 +206,7 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
             deps.append(Dependency(
                 dep_name, version=raw.get("version"), path=path,
                 kind=str(raw.get("kind", "nova")), source=source,
+                registry=raw.get("registry") if isinstance(raw.get("registry"), str) else None,
             ))
         else:
             raise fail("NVP-E-MANIFEST", f"dependency {dep_name} has invalid declaration")
@@ -216,6 +222,157 @@ class ResolvedGraph:
         return [self.packages[key] for key in sorted(self.packages)]
 
 
+MAX_ARCHIVE_FILES = 10000
+MAX_ARCHIVE_FILE_SIZE = 64 * 1024 * 1024
+MAX_ARCHIVE_TOTAL_SIZE = 512 * 1024 * 1024
+
+
+@contextlib.contextmanager
+def cache_lock(path: Path):
+    lock = path.with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + 30
+    descriptor = None
+    while descriptor is None:
+        try:
+            descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise fail("NVP-E-CACHE", f"timed out waiting for cache lock: {lock}")
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        os.close(descriptor)
+        lock.unlink(missing_ok=True)
+
+
+def _safe_member_name(name: str) -> Path:
+    candidate = Path(name)
+    if candidate.is_absolute() or ".." in candidate.parts or not candidate.parts:
+        raise fail("NVP-E-ARCHIVE", f"unsafe archive path: {name!r}")
+    return candidate
+
+
+def extract_archive(archive: Path, destination: Path) -> None:
+    temporary = Path(tempfile.mkdtemp(prefix="nvp-extract-", dir=destination.parent))
+    count = total = 0
+    try:
+        with tarfile.open(archive, "r:*") as stream:
+            members = stream.getmembers()
+            if len(members) > MAX_ARCHIVE_FILES:
+                raise fail("NVP-E-ARCHIVE", "archive contains too many entries")
+            for member in members:
+                relative = _safe_member_name(member.name)
+                target = temporary / relative
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                elif member.issym() or member.islnk():
+                    link = Path(member.linkname)
+                    resolved = (target.parent / link).resolve(strict=False)
+                    if link.is_absolute() or not under(resolved, temporary):
+                        raise fail("NVP-E-ARCHIVE", f"archive link escapes package root: {member.name}")
+                    if member.islnk():
+                        raise fail("NVP-E-ARCHIVE", "hard links are not supported in package archives")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.symlink(member.linkname, target)
+                elif member.isfile():
+                    count += 1
+                    if member.size > MAX_ARCHIVE_FILE_SIZE:
+                        raise fail("NVP-E-ARCHIVE", f"archive file is too large: {member.name}")
+                    total += member.size
+                    if count > MAX_ARCHIVE_FILES or total > MAX_ARCHIVE_TOTAL_SIZE:
+                        raise fail("NVP-E-ARCHIVE", "archive exceeds extraction limits")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    source = stream.extractfile(member)
+                    if source is None:
+                        raise fail("NVP-E-ARCHIVE", f"cannot read archive entry: {member.name}")
+                    with source, target.open("xb") as output:
+                        shutil.copyfileobj(source, output)
+                else:
+                    raise fail("NVP-E-ARCHIVE", f"unsupported archive entry: {member.name}")
+        manifests = list(temporary.rglob("nvp.toml"))
+        if len(manifests) != 1:
+            raise fail("NVP-E-ARCHIVE", "archive must contain exactly one nvp.toml")
+        package_root = manifests[0].parent
+        package_root.replace(destination)
+    except (tarfile.TarError, OSError) as error:
+        raise fail("NVP-E-ARCHIVE", f"cannot extract archive: {error}") from error
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary, ignore_errors=True)
+
+
+def resolve_registry(project_root: Path, dependency: Dependency, target: str,
+                     abi: str, offline: bool) -> Path:
+    data, _ = _read_manifest(project_root / "nvp.toml")
+    registries = data.get("registries", {})
+    registry_name = dependency.registry or "default"
+    config = registries.get(registry_name) if isinstance(registries, dict) else None
+    if not isinstance(config, dict) or not isinstance(config.get("index"), str):
+        raise fail("NVP-E-REGISTRY", f"registry '{registry_name}' needs a local index path")
+    index_path = canonical(project_root / config["index"])
+    if not under(index_path, project_root.parent) or not index_path.is_file():
+        raise fail("NVP-E-REGISTRY", f"local registry index not found or outside workspace root: {index_path}")
+    try:
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise fail("NVP-E-REGISTRY", f"invalid registry index {index_path}: {error}") from error
+    if not isinstance(index, dict) or index.get("format") != 1 or not isinstance(index.get("packages"), dict):
+        raise fail("NVP-E-REGISTRY", "registry index must use format 1 and contain packages")
+    candidates = index["packages"].get(dependency.name)
+    if not isinstance(candidates, list):
+        raise fail("NVP-E-REGISTRY", f"registry has no package '{dependency.name}'")
+    usable = []
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            raise fail("NVP-E-REGISTRY", f"invalid candidate for {dependency.name}")
+        version = candidate.get("version")
+        digest = candidate.get("sha256")
+        archive_name = candidate.get("archive")
+        if (not isinstance(version, str) or not VERSION_RE.fullmatch(version)
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not isinstance(archive_name, str)):
+            raise fail("NVP-E-REGISTRY", f"invalid candidate metadata for {dependency.name}")
+        if candidate.get("target", target) != target or candidate.get("abi", abi) != abi:
+            continue
+        if candidate.get("kind", dependency.kind) != dependency.kind:
+            continue
+        if dependency.version and not satisfies(version, dependency.version):
+            continue
+        usable.append(candidate)
+    if not usable:
+        raise fail("NVP-E-REGISTRY", f"no compatible version of {dependency.name} satisfies {dependency.version or '*'}")
+    selected = max(usable, key=lambda item: version_tuple(item["version"]))
+    cache_root = project_root / ".nvp" / "cache" / "sha256" / selected["sha256"][:2]
+    cached = cache_root / selected["sha256"]
+    with cache_lock(cached):
+        marker = cached / ".nvp-archive-sha256"
+        if cached.is_dir() and (cached / "nvp.toml").is_file() and marker.is_file():
+            if marker.read_text(encoding="ascii").strip() == selected["sha256"]:
+                return cached
+            shutil.rmtree(cached)
+        if offline:
+            raise fail("NVP-E-FETCH", f"offline cache missing {dependency.name}@{selected['version']} sha256:{selected['sha256']}")
+        archive_path = canonical(index_path.parent / selected["archive"])
+        if not under(archive_path, index_path.parent) or not archive_path.is_file():
+            raise fail("NVP-E-REGISTRY", f"registry archive missing or outside registry: {archive_path}")
+        if sha256_file(archive_path) != selected["sha256"]:
+            raise fail("NVP-E-INTEGRITY", f"archive SHA-256 mismatch for {dependency.name}@{selected['version']}")
+        cache_root.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix="nvp-source-", dir=cache_root)) / "package"
+        try:
+            extract_archive(archive_path, stage)
+            package = load_package(stage, dependency.kind)
+            if package.name != dependency.name or package.version != selected["version"]:
+                raise fail("NVP-E-INTEGRITY", "archive package identity does not match registry index")
+            (stage / ".nvp-archive-sha256").write_text(selected["sha256"] + "\n", encoding="ascii")
+            stage.replace(cached)
+        finally:
+            shutil.rmtree(stage.parent, ignore_errors=True)
+    return cached
+
+
 class Resolver:
     def __init__(self, root: Path, target: str, abi: str, offline: bool = False):
         self.root = canonical(root)
@@ -224,6 +381,7 @@ class Resolver:
         self.offline = offline
         self.packages: dict[str, Package] = {}
         self.visiting: list[str] = []
+        self.source_roots: dict[tuple[str, str], Path] = {}
 
     def resolve(self) -> ResolvedGraph:
         if self.target != SUPPORTED_TARGET:
@@ -249,20 +407,22 @@ class Resolver:
         self.visiting.append(package.identity)
         for dep in package.dependencies:
             if dep.path is None:
-                if self.offline:
-                    raise fail("NVP-E-FETCH", f"offline mode cannot fetch {dep.name}")
-                raise fail("NVP-E-FETCH",
-                           f"source for {dep.name} is not implemented; use a path dependency")
+                if dep.source != "registry":
+                    raise fail("NVP-E-FETCH", f"source for {dep.name} is not implemented")
+                child_root = resolve_registry(self.root, dep, self.target, self.abi, self.offline)
+            else:
+                child_root = dep.path
             # A package may refer to a sibling package in a workspace directory,
             # but never to a path above that workspace root.
-            if not under(dep.path, self.root.parent):
+            if dep.path is not None and not under(dep.path, self.root.parent):
                 raise fail("NVP-E-SOURCE",
                            f"path dependency {dep.name} escapes the project root: {dep.path}")
-            child = load_package(dep.path, dep.kind)
+            child = load_package(child_root, dep.kind)
             if dep.version and not satisfies(child.version, dep.version):
                 raise fail("NVP-E-RESOLVE",
                            f"{package.identity} requires {dep.name} {dep.version}, "
                            f"found {child.version}")
+            self.source_roots[(child.name, child.version)] = child.root
             self._visit(child)
         self.visiting.pop()
 
