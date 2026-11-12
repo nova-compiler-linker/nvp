@@ -269,6 +269,33 @@ class NvpTest(unittest.TestCase):
             repaired = run_nvp("resolve", "--manifest", str(app / "nvp.toml"))
             self.assertEqual(repaired.returncode, 0, repaired.stderr)
 
+    def test_concurrent_registry_resolve_writes_one_valid_cache_entry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_registry(root)
+            app = root / "app"
+            self.make_package(app, "app")
+            manifest = app / "nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                '\n[registries.default]\nindex = "../registry/index.json"\n'
+                '\n[dependencies]\ndep = { version = "^1.0.0", registry = "default" }\n',
+                encoding="utf-8")
+            command = ["python3", str(NVP), "resolve", "--manifest", str(manifest)]
+            processes = [subprocess.Popen(command, cwd=ROOT, text=True,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                         for _ in range(2)]
+            results = [process.communicate(timeout=10) + (process.returncode,)
+                       for process in processes]
+            for stdout, stderr, code in results:
+                self.assertEqual(code, 0, stderr)
+            cache_entries = list((app / ".nvp/cache/sha256").glob("*/*/nvp.toml"))
+            self.assertEqual(len(cache_entries), 1)
+            lock_before = (app / "nvp.lock").read_bytes()
+            self.assertTrue(lock_before)
+            repeated = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertEqual(repeated.returncode, 0, repeated.stderr)
+            self.assertEqual((app / "nvp.lock").read_bytes(), lock_before)
+
     def test_frozen_resolve_uses_locked_cached_registry_version(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
