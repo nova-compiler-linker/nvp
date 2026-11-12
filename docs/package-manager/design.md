@@ -328,7 +328,7 @@ MAJOR.MINOR.PATCH[-pre][+build]
 ### 8.2 锁文件示例
 
 ```toml
-lock_format = 1
+lock_format = 2
 manifest_sha256 = "..."
 resolver = "nvp-0.1"
 target = "x86_64-unknown-linux-gnu"

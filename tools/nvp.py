@@ -34,6 +34,7 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SUPPORTED_TARGET = "x86_64-unknown-linux-gnu"
 SUPPORTED_ABI = "nova-runtime-v1"
 NVP_VERSION = "0.1.0"
+LOCK_FORMAT = 2
 
 
 class NvpError(Exception):
@@ -645,7 +646,7 @@ class Resolver:
                 lock_data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
                 raise fail("NVP-E-LOCK", f"cannot read lock file: {error}") from error
-            if (lock_data.get("lock_format") != 1 or lock_data.get("target") != self.target
+            if (lock_data.get("lock_format") != LOCK_FORMAT or lock_data.get("target") != self.target
                     or lock_data.get("abi") != self.abi or not isinstance(lock_data.get("package"), list)):
                 raise fail("NVP-E-LOCK", "lock format, target, ABI, or package table is invalid")
             for item in lock_data["package"]:
@@ -759,7 +760,7 @@ def manifest_line(graph: ResolvedGraph) -> list[dict[str, Any]]:
 
 def lock_text(graph: ResolvedGraph, target: str, abi: str) -> str:
     lines = [
-        "lock_format = 1",
+        f"lock_format = {LOCK_FORMAT}",
         f"target = {toml_quote(target)}",
         f"abi = {toml_quote(abi)}",
         f"root = {toml_quote(graph.root.name)}",

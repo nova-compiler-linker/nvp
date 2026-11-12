@@ -12,8 +12,8 @@
   workspace 相对来源引用，可在不同 checkout 绝对路径下保持相同。
 - SemVer 2.0 核心与预发布优先级、预发布约束规则、零主版本 caret 范围、精确/比较/
   caret/tilde/逗号区间；拒绝非法版本和重复 registry 版本候选。
-- 项目内 path 依赖、本地 registry `format: 1` JSON index、按约束选最高版本；锁文件
-  固定 registry 版本、归档摘要和源树摘要。frozen 优先从已校验缓存重建锁定包。
+- 项目内 path 依赖、本地 registry `format: 1` JSON index、按约束选最高版本；lock
+  format 2 固定相对来源引用、registry 版本、归档摘要和源树摘要。frozen 优先从已校验缓存重建锁定包。
 - SHA-256 source/artifact cache、缓存损坏检测、原子发布和并发锁；artifact cache key
   包含源码/清单/依赖导出、编译器和 backend 二进制摘要及版本、target、ABI、Pass 与
   entrypoint 配置。

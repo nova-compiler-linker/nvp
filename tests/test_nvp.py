@@ -68,6 +68,7 @@ class NvpTest(unittest.TestCase):
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertEqual(lock, (root / "app" / "nvp.lock").read_text(encoding="utf-8"))
             self.assertIn('name = "dep"', lock)
+            self.assertTrue(lock.startswith("lock_format = 2\n"))
 
     def test_lockfile_is_relocatable_across_workspace_roots(self):
         with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:
