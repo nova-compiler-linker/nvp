@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from tools.nvp import satisfies, version_key
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,16 @@ def run_nvp(*args, cwd=None):
 
 
 class NvpTest(unittest.TestCase):
+    def test_semver_prerelease_and_zero_major_ranges(self):
+        self.assertTrue(satisfies("0.2.9", "^0.2.3"))
+        self.assertFalse(satisfies("0.3.0", "^0.2.3"))
+        self.assertTrue(satisfies("0.0.4", "^0.0.4"))
+        self.assertFalse(satisfies("0.0.5", "^0.0.4"))
+        self.assertFalse(satisfies("1.3.0-rc.1", "*"))
+        self.assertTrue(satisfies("1.3.0-rc.1", ">=1.3.0-rc.1, <1.3.0"))
+        self.assertLess(version_key("1.0.0-alpha.2"), version_key("1.0.0-alpha.10"))
+        self.assertLess(version_key("1.0.0-rc.1"), version_key("1.0.0"))
+
     def make_package(self, root, name, version="0.1.0", dependency=None):
         root.mkdir(parents=True, exist_ok=True)
         (root / "src").mkdir(exist_ok=True)

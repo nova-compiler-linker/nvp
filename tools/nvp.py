@@ -26,7 +26,10 @@ except ModuleNotFoundError as error:  # pragma: no cover - depends on interprete
     raise SystemExit("nvp requires Python 3.11 or newer") from error
 
 
-VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$")
+VERSION_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$")
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SUPPORTED_TARGET = "x86_64-unknown-linux-gnu"
 SUPPORTED_ABI = "nova-runtime-v1"
@@ -65,28 +68,65 @@ def under(path: Path, root: Path) -> bool:
         return False
 
 
-def version_tuple(version: str) -> tuple[int, int, int]:
-    match = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
+def parse_version(version: str) -> tuple[tuple[int, int, int], tuple[str, ...]]:
+    match = VERSION_RE.fullmatch(version)
     if not match:
         raise fail("NVP-E-IDENTITY", f"invalid SemVer version '{version}'")
-    return tuple(int(part) for part in match.groups())
+    core = tuple(int(part) for part in match.groups()[:3])
+    prerelease = tuple(match.group(4).split(".")) if match.group(4) else ()
+    if any(part.isdigit() and len(part) > 1 and part.startswith("0") for part in prerelease):
+        raise fail("NVP-E-IDENTITY", f"invalid SemVer version '{version}': numeric prerelease has a leading zero")
+    return core, prerelease
+
+
+def version_tuple(version: str) -> tuple[int, int, int]:
+    return parse_version(version)[0]
+
+
+def version_key(version: str) -> tuple[Any, ...]:
+    core, prerelease = parse_version(version)
+    if not prerelease:
+        return (*core, (1,))
+    identifiers = tuple((0, int(part)) if part.isdigit() else (1, part)
+                        for part in prerelease)
+    return (*core, (0, identifiers))
 
 
 def satisfies(version: str, constraint: str) -> bool:
-    actual = version_tuple(version)
+    parse_version(version)
+    actual = version_key(version)
     constraint = constraint.strip()
     if constraint in ("", "*"):
-        return True
-    for part in (item.strip() for item in constraint.split(",")):
-        match = re.match(r"^(>=|<=|>|<|=|\^|~)?\s*(\d+\.\d+\.\d+)", part)
+        return not parse_version(version)[1]
+    parts = [item.strip() for item in constraint.split(",")]
+    comparators = []
+    for part in parts:
+        match = re.fullmatch(r"(>=|<=|>|<|=|\^|~)?\s*(.+)", part)
         if not match:
             raise fail("NVP-E-RESOLVE", f"unsupported version constraint '{constraint}'")
         operator, raw = match.groups()
-        expected = version_tuple(raw)
+        try:
+            parsed = parse_version(raw)
+        except NvpError as error:
+            raise fail("NVP-E-RESOLVE", f"unsupported version constraint '{constraint}'") from error
+        comparators.append((operator or "=", raw, parsed))
+    candidate_core, candidate_pre = parse_version(version)
+    if candidate_pre and not any(parsed[1] and parsed[0] == candidate_core
+                                 for _, _, parsed in comparators):
+        return False
+    for operator, raw, parsed in comparators:
+        expected = version_key(raw)
         if operator == "^":
-            ok = actual >= expected and actual < (expected[0] + 1, 0, 0)
+            core = parsed[0]
+            if core[0] > 0:
+                upper = (core[0] + 1, 0, 0)
+            elif core[1] > 0:
+                upper = (0, core[1] + 1, 0)
+            else:
+                upper = (0, 0, core[2] + 1)
+            ok = actual >= expected and actual < (*upper, (1,))
         elif operator == "~":
-            ok = actual >= expected and actual < (expected[0], expected[1] + 1, 0)
+            ok = actual >= expected and actual < (parsed[0][0], parsed[0][1] + 1, 0, (1,))
         elif operator == ">=":
             ok = actual >= expected
         elif operator == "<=":
@@ -421,7 +461,7 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
         usable.append(candidate)
     if not usable:
         raise fail("NVP-E-REGISTRY", f"no compatible version of {dependency.name} satisfies {dependency.version or '*'}")
-    selected = max(usable, key=lambda item: version_tuple(item["version"]))
+    selected = max(usable, key=lambda item: version_key(item["version"]))
     cache_root = project_root / ".nvp" / "cache" / "sha256" / selected["sha256"][:2]
     cached = cache_root / selected["sha256"]
     with cache_lock(cached):
