@@ -209,6 +209,49 @@ class NvpTest(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("async declarations are forbidden", bad.stderr)
 
+    def test_build_cache_hits_then_invalidates_on_source_change(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "project"
+            self.make_package(project, "app")
+            counter = root / "calls"
+            nvc = root / "fake-nvc"
+            nvc.write_text(
+                "#!/usr/bin/env python3\nimport pathlib,sys\n"
+                "if '--version' in sys.argv: print('fake-nvc 1'); raise SystemExit(0)\n"
+                "args=sys.argv\n"
+                "out=pathlib.Path(args[args.index('--output')+1])\n"
+                "man=pathlib.Path(args[args.index('--manifest')+1])\n"
+                f"counter=pathlib.Path({str(counter)!r})\n"
+                "counter.write_text(str(int(counter.read_text())+1) if counter.exists() else '1')\n"
+                "out.write_text('IR\\n'); man.write_text('{\\\"exports\\\":[]}\\n')\n",
+                encoding="utf-8",
+            )
+            nvc.chmod(0o755)
+            first = run_nvp("build", "--nvc", str(nvc), "--manifest", str(project / "nvp.toml"))
+            self.assertEqual(first.returncode, 4, first.stderr)
+            report_path = project / ".nvp/build/x86_64-unknown-linux-gnu/nvp-build.json"
+            first_report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(first_report["cache_misses"], ["app"])
+            second = run_nvp("build", "--nvc", str(nvc), "--manifest", str(project / "nvp.toml"))
+            self.assertEqual(second.returncode, 4, second.stderr)
+            second_report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(second_report["cache_hits"], ["app"])
+            self.assertEqual(counter.read_text(), "1")
+            cached_ir = next((project / ".nvp/cache/artifacts").glob("*/output.ll"))
+            cached_ir.write_text("corrupt\n", encoding="utf-8")
+            damaged = run_nvp("build", "--nvc", str(nvc), "--manifest", str(project / "nvp.toml"))
+            self.assertEqual(damaged.returncode, 4, damaged.stderr)
+            damaged_report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(damaged_report["cache_misses"], ["app"])
+            self.assertEqual(counter.read_text(), "2")
+            (project / "src/main.nova").write_text("function main() -> int { return 1; }\n", encoding="utf-8")
+            third = run_nvp("build", "--nvc", str(nvc), "--manifest", str(project / "nvp.toml"))
+            self.assertEqual(third.returncode, 4, third.stderr)
+            third_report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(third_report["cache_misses"], ["app"])
+            self.assertEqual(counter.read_text(), "3")
+
 
 if __name__ == "__main__":
     unittest.main()

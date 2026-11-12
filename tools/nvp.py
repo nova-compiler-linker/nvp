@@ -281,6 +281,22 @@ class ResolvedGraph:
     def ordered(self) -> list[Package]:
         return [self.packages[key] for key in sorted(self.packages)]
 
+    def build_order(self) -> list[Package]:
+        result: list[Package] = []
+        visited: set[str] = set()
+        def visit(package: Package) -> None:
+            if package.name in visited:
+                return
+            visited.add(package.name)
+            for dependency in sorted(package.dependencies, key=lambda item: item.name):
+                child = self.packages.get(dependency.name)
+                if child:
+                    visit(child)
+            result.append(package)
+        for package in self.ordered():
+            visit(package)
+        return result
+
 
 MAX_ARCHIVE_FILES = 10000
 MAX_ARCHIVE_FILE_SIZE = 64 * 1024 * 1024
@@ -556,6 +572,8 @@ def write_plan(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
         "linker": {"status": "unavailable", "required": "nvld"},
         "packages": manifest_line(graph),
         "link_inputs": [],
+        "cache_hits": [],
+        "cache_misses": [],
     }
     write_atomic(output, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     return output
@@ -574,7 +592,8 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
             "path": str(Path(backend).resolve()),
             "version": _tool_version([backend, "--version"]),
         }
-    for package in graph.ordered():
+    dependency_exports: dict[str, str] = {}
+    for package in graph.build_order():
         if package.kind != "nova":
             continue
         modules = package.modules()
@@ -582,6 +601,29 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
             raise fail("NVP-E-SOURCE", f"{package.identity} has no Nova modules")
         output = target_root / f"{package.name}.ll"
         manifest = target_root / f"{package.name}.ll.json"
+        backend_output = target_root / f"{package.name}.o" if backend else None
+        compiler_version = plan["toolchain"]["nvc"]["version"]
+        dependency_digest = hashlib.sha256(json.dumps(
+            {name: dependency_exports[name] for name in sorted(dependency_exports)
+             if any(item.name == name for item in package.dependencies)},
+            sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        cache_inputs = {
+            "source_sha256": package.source_digest,
+            "manifest_sha256": package.manifest_digest,
+            "dependency_export_sha256": dependency_digest,
+            "compiler_version": compiler_version,
+            "backend_version": plan["toolchain"]["backend"]["version"] if backend else None,
+            "target": target, "abi": abi, "pass_configuration": [],
+        }
+        cache_key = hashlib.sha256(json.dumps(cache_inputs, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        cache_entry = build_root.parent / "cache" / "artifacts" / cache_key
+        if _restore_artifact_cache(cache_entry, cache_inputs, output, manifest, backend_output):
+            plan["cache_hits"].append(package.name)
+            plan["link_inputs"].append(_link_input(package.name, output, manifest, backend_output))
+            dependency_exports[package.name] = sha256_file(manifest)
+            continue
+        plan["cache_misses"].append(package.name)
         command = [nvc, "--target", target, "--package", package.name,
                    "--output", str(output), "--manifest", str(manifest)]
         if entrypoint and package is graph.root:
@@ -599,19 +641,17 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
                 {"path": str(manifest), "sha256": sha256_file(manifest)},
             ],
         }
-        if backend:
-            object_output = target_root / f"{package.name}.o"
+        if backend_output:
             backend_result = subprocess.run([
                 sys.executable, str(backend_bridge), "--backend", backend,
                 "--input", str(output), "--manifest", str(manifest),
-                "--output", str(object_output), "--emit", "obj",
+                "--output", str(backend_output), "--emit", "obj",
             ], check=False)
             if backend_result.returncode:
                 raise fail("NVP-E-COMPILE", f"backend failed for {package.identity}")
-            link_input["object"] = str(object_output)
-            link_input["artifacts"].append(
-                {"path": str(object_output), "sha256": sha256_file(object_output)})
-        plan["link_inputs"].append(link_input)
+        _store_artifact_cache(cache_entry, cache_inputs, output, manifest, backend_output)
+        plan["link_inputs"].append(_link_input(package.name, output, manifest, backend_output))
+        dependency_exports[package.name] = sha256_file(manifest)
     write_atomic(target_root / "nvp-build.json",
                  json.dumps(plan, indent=2, ensure_ascii=False) + "\n")
 
@@ -623,6 +663,75 @@ def _tool_version(command: list[str]) -> str | None:
         return None
     value = (result.stdout or result.stderr).strip()
     return value.splitlines()[0][:500] if result.returncode == 0 and value else None
+
+
+def _link_input(name: str, output: Path, manifest: Path,
+                object_output: Path | None) -> dict[str, Any]:
+    artifacts = [{"path": str(path), "sha256": sha256_file(path)}
+                 for path in (output, manifest)]
+    result: dict[str, Any] = {"package": name, "llvm_ir": str(output),
+                              "manifest": str(manifest), "artifacts": artifacts}
+    if object_output:
+        result["object"] = str(object_output)
+        artifacts.append({"path": str(object_output), "sha256": sha256_file(object_output)})
+    return result
+
+
+def _restore_artifact_cache(entry: Path, inputs: dict[str, Any], output: Path,
+                            manifest: Path, object_output: Path | None) -> bool:
+    try:
+        with cache_lock(entry):
+            if not _cache_entry_valid(entry, inputs, object_output is not None):
+                return False
+            files = {"ir": entry / "output.ll", "manifest": entry / "output.json"}
+            if object_output:
+                files["object"] = entry / "output.o"
+            shutil.copyfile(files["ir"], output)
+            shutil.copyfile(files["manifest"], manifest)
+            if object_output:
+                shutil.copyfile(files["object"], object_output)
+            return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _cache_entry_valid(entry: Path, inputs: dict[str, Any], has_object: bool) -> bool:
+    try:
+        metadata = json.loads((entry / "cache.json").read_text(encoding="utf-8"))
+        if metadata.get("inputs") != inputs:
+            return False
+        files = {"ir": entry / "output.ll", "manifest": entry / "output.json"}
+        if has_object:
+            files["object"] = entry / "output.o"
+        return all(path.is_file() and sha256_file(path) == metadata["outputs"][key]
+                   for key, path in files.items())
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _store_artifact_cache(entry: Path, inputs: dict[str, Any], output: Path,
+                          manifest: Path, object_output: Path | None) -> None:
+    with cache_lock(entry):
+        if _cache_entry_valid(entry, inputs, object_output is not None):
+            return
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix="nvp-artifact-", dir=entry.parent))
+        try:
+            shutil.copyfile(output, stage / "output.ll")
+            shutil.copyfile(manifest, stage / "output.json")
+            output_hashes = {"ir": sha256_file(stage / "output.ll"),
+                             "manifest": sha256_file(stage / "output.json")}
+            if object_output:
+                shutil.copyfile(object_output, stage / "output.o")
+                output_hashes["object"] = sha256_file(stage / "output.o")
+            write_atomic(stage / "cache.json", json.dumps(
+                {"inputs": inputs, "outputs": output_hashes}, sort_keys=True) + "\n")
+            if entry.exists():
+                shutil.rmtree(entry)
+            stage.replace(entry)
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage, ignore_errors=True)
 
 
 def command_init(args: argparse.Namespace) -> int:
