@@ -201,6 +201,7 @@ class Package:
     archive_sha256: str | None = None
     build_target: str | None = None
     build_abi: str | None = None
+    source_reference: str | None = None
 
     @property
     def source_digest(self) -> str:
@@ -595,6 +596,8 @@ class Resolver:
         if self.abi != SUPPORTED_ABI:
             raise fail("NVP-E-RESOLVE", f"unsupported ABI profile '{self.abi}'")
         root = load_package(self.root)
+        root.source_type = "workspace"
+        root.source_reference = "workspace:."
         if root.build_target not in (None, self.target) or root.build_abi not in (None, self.abi):
             raise fail("NVP-E-RESOLVE", "manifest build target/ABI does not match selected target/ABI")
         self._visit(root)
@@ -632,6 +635,11 @@ class Resolver:
                 raise fail("NVP-E-RESOLVE", f"{child.identity} target/ABI does not match selected target/ABI")
             child.source_type = dep.source
             child.archive_sha256 = registry_digest
+            if dep.source == "registry":
+                child.source_reference = f"registry:{dep.registry or 'default'}"
+            else:
+                child.source_reference = "path:" + Path(
+                    os.path.relpath(child.root, package.root)).as_posix()
             if dep.version and not satisfies(child.version, dep.version):
                 raise fail("NVP-E-RESOLVE",
                            f"{package.identity} requires {dep.name} {dep.version}, "
@@ -646,11 +654,13 @@ def manifest_line(graph: ResolvedGraph) -> list[dict[str, Any]]:
         "name": package.name,
         "version": package.version,
         "kind": package.kind,
-        "root": str(package.root),
+        "root": Path(os.path.relpath(package.root, graph.root.root)).as_posix(),
         "manifest_sha256": package.manifest_digest,
         "source_sha256": package.source_digest,
-        "modules": [str(path) for path in package.modules()] if package.kind == "nova" else [],
-        "interface": str(package.interface) if package.interface else None,
+        "modules": [Path(os.path.relpath(path, graph.root.root)).as_posix()
+                    for path in package.modules()] if package.kind == "nova" else [],
+        "interface": Path(os.path.relpath(package.interface, graph.root.root)).as_posix()
+                     if package.interface else None,
         "native": ({
             "compiler": package.native_compiler,
             "standard": package.native_standard,
@@ -675,7 +685,7 @@ def lock_text(graph: ResolvedGraph, target: str, abi: str) -> str:
             f"name = {toml_quote(package.name)}",
             f"version = {toml_quote(package.version)}",
             f"kind = {toml_quote(package.kind)}",
-            f"source = {toml_quote(str(package.root))}",
+            f"source = {toml_quote(package.source_reference or package.source_type)}",
             f"source_type = {toml_quote(package.source_type)}",
             *( [f"archive_sha256 = {toml_quote(package.archive_sha256)}"]
                if package.archive_sha256 else [] ),

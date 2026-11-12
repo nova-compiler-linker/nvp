@@ -69,6 +69,17 @@ class NvpTest(unittest.TestCase):
             self.assertEqual(lock, (root / "app" / "nvp.lock").read_text(encoding="utf-8"))
             self.assertIn('name = "dep"', lock)
 
+    def test_lockfile_is_relocatable_across_workspace_roots(self):
+        with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:
+            lock_texts = []
+            for base in (Path(left), Path(right)):
+                self.make_package(base / "dep", "dep", "1.2.0")
+                self.make_package(base / "app", "app", dependency=("dep", "../dep"))
+                result = run_nvp("resolve", "--manifest", str(base / "app/nvp.toml"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lock_texts.append((base / "app/nvp.lock").read_text(encoding="utf-8"))
+            self.assertEqual(lock_texts[0], lock_texts[1])
+
     def test_locked_build_rejects_missing_lock(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
