@@ -95,6 +95,15 @@ class NvpTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("NVP-E-RESOLVE", result.stderr)
 
+    def test_path_dependency_cannot_escape_project_root(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root / "app", "app", dependency=("outside", "../../outside"))
+            self.make_package(root.parent / "outside", "outside")
+            result = run_nvp("resolve", "--manifest", str(root / "app" / "nvp.toml"))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("escapes the project root", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

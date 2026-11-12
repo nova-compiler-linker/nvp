@@ -253,6 +253,11 @@ class Resolver:
                     raise fail("NVP-E-FETCH", f"offline mode cannot fetch {dep.name}")
                 raise fail("NVP-E-FETCH",
                            f"source for {dep.name} is not implemented; use a path dependency")
+            # A package may refer to a sibling package in a workspace directory,
+            # but never to a path above that workspace root.
+            if not under(dep.path, self.root.parent):
+                raise fail("NVP-E-SOURCE",
+                           f"path dependency {dep.name} escapes the project root: {dep.path}")
             child = load_package(dep.path, dep.kind)
             if dep.version and not satisfies(child.version, dep.version):
                 raise fail("NVP-E-RESOLVE",
