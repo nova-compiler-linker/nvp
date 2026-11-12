@@ -131,9 +131,20 @@ class NvpTest(unittest.TestCase):
         with tarfile.open(archive, "w:gz") as stream:
             if malicious:
                 import io
-                member = tarfile.TarInfo("../escape")
-                member.size = 1
-                stream.addfile(member, io.BytesIO(b"x"))
+                if malicious == "symlink":
+                    member = tarfile.TarInfo("src/link")
+                    member.type = tarfile.SYMTYPE
+                    member.linkname = "../../escape"
+                    stream.addfile(member)
+                else:
+                    member = tarfile.TarInfo({
+                        True: "../escape", "absolute": "/escape",
+                        "windows": "C:\\escape", "duplicate": "same",
+                    }.get(malicious, "../escape"))
+                    member.size = 1
+                    stream.addfile(member, io.BytesIO(b"x"))
+                    if malicious == "duplicate":
+                        stream.addfile(member, io.BytesIO(b"x"))
             else:
                 for path in package.rglob("*"):
                     if path.is_file():
@@ -186,6 +197,37 @@ class NvpTest(unittest.TestCase):
             result = run_nvp("resolve", "--manifest", str(app / "nvp.toml"))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("unsafe archive path", result.stderr)
+
+    def test_registry_rejects_portable_path_attacks_and_symlinks(self):
+        for attack in ("absolute", "windows", "symlink", "duplicate"):
+            with self.subTest(attack=attack), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.make_registry(root, malicious=attack)
+                app = root / "app"
+                self.make_package(app, "app")
+                (app / "nvp.toml").write_text(
+                    (app / "nvp.toml").read_text(encoding="utf-8") +
+                    '\n[registries.default]\nindex = "../registry/index.json"\n'
+                    '\n[dependencies]\ndep = { version = "^1.0.0", registry = "default" }\n',
+                    encoding="utf-8",
+                )
+                result = run_nvp("resolve", "--manifest", str(app / "nvp.toml"))
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_manifest_rejects_unknown_fields_and_target_mismatch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            manifest = root / "nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") + "\ntyop = true\n", encoding="utf-8")
+            unknown = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertNotEqual(unknown.returncode, 0)
+            self.assertIn("unknown field", unknown.stderr)
+            manifest.write_text(manifest.read_text(encoding="utf-8").replace("tyop = true\n", "") +
+                                '\n[build]\ntarget = "other-target"\n', encoding="utf-8")
+            mismatch = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertNotEqual(mismatch.returncode, 0)
+            self.assertIn("target/ABI", mismatch.stderr)
 
     def test_add_remove_are_transactional_and_fetch_does_not_compile(self):
         with tempfile.TemporaryDirectory() as temporary:

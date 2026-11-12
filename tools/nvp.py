@@ -199,11 +199,15 @@ class Package:
     native_standard: str | None = None
     source_type: str = "path"
     archive_sha256: str | None = None
+    build_target: str | None = None
+    build_abi: str | None = None
 
     @property
     def source_digest(self) -> str:
         digest = hashlib.sha256()
         for path in sorted(self.root.rglob("*")):
+            if path.is_symlink():
+                raise fail("NVP-E-SOURCE", f"symlinks are not allowed in package sources: {path}")
             if (not path.is_file() or ".nvp" in path.parts or "build" in path.parts
                     or path.name in ("nvp.lock", ".nvp-archive-sha256", ".nvp-source-sha256")):
                 continue
@@ -235,12 +239,21 @@ def _read_manifest(path: Path) -> tuple[dict[str, Any], str]:
         raise fail("NVP-E-MANIFEST", f"cannot read {path}: {error}") from error
 
 
+def _check_keys(table: dict[str, Any], allowed: set[str], where: str) -> None:
+    unknown = sorted(set(table) - allowed)
+    if unknown:
+        raise fail("NVP-E-MANIFEST", f"unknown field(s) in {where}: {', '.join(unknown)}")
+
+
 def load_package(root: Path, expected_kind: str | None = None) -> Package:
     root = canonical(root)
     data, manifest_digest = _read_manifest(root / "nvp.toml")
+    _check_keys(data, {"package", "build", "dependencies", "registries", "native", "workspace"},
+                str(root / "nvp.toml"))
     section = data.get("package")
     if not isinstance(section, dict):
         raise fail("NVP-E-MANIFEST", f"{root / 'nvp.toml'} needs [package]")
+    _check_keys(section, {"name", "version", "edition", "targets"}, "[package]")
     name = section.get("name")
     version = section.get("version")
     edition = section.get("edition", "nova-2")
@@ -250,19 +263,36 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
         raise fail("NVP-E-IDENTITY", f"invalid package version for {name}: {version!r}")
     if not isinstance(edition, str):
         raise fail("NVP-E-MANIFEST", f"edition for {name} must be a string")
+    if edition != "nova-2":
+        raise fail("NVP-E-MANIFEST", f"unsupported edition '{edition}' for {name}")
     native = data.get("native")
+    if native is not None and not isinstance(native, dict):
+        raise fail("NVP-E-MANIFEST", "[native] must be a table")
     kind = "native" if isinstance(native, dict) else "nova"
     if expected_kind and kind != expected_kind:
         raise fail("NVP-E-IDENTITY", f"{root} is {kind}, expected {expected_kind}")
     build = data.get("build", {})
     if not isinstance(build, dict):
         raise fail("NVP-E-MANIFEST", f"[build] for {name} must be a table")
-    target = section.get("targets", {}).get("main") if isinstance(section.get("targets"), dict) else None
+    _check_keys(build, {"target", "abi"}, "[build]")
+    build_target, build_abi = build.get("target"), build.get("abi")
+    if build_target is not None and not isinstance(build_target, str):
+        raise fail("NVP-E-MANIFEST", f"build.target for {name} must be a string")
+    if build_abi is not None and not isinstance(build_abi, str):
+        raise fail("NVP-E-MANIFEST", f"build.abi for {name} must be a string")
+    targets = section.get("targets", {})
+    if not isinstance(targets, dict):
+        raise fail("NVP-E-MANIFEST", f"package.targets for {name} must be a table")
+    _check_keys(targets, {"main", "library"}, "[package.targets]")
+    if any(not isinstance(item, str) for item in targets.values()):
+        raise fail("NVP-E-MANIFEST", f"package targets for {name} must be strings")
+    target = targets.get("main")
     interface = None
     native_compiler = native_standard = None
     if kind == "native" and not isinstance(native.get("interface"), str):
         raise fail("NVP-E-NATIVE", f"native package {name} must declare an interface")
     if isinstance(native, dict) and native.get("interface"):
+        _check_keys(native, {"interface", "compiler", "standard", "target", "abi"}, "[native]")
         interface = canonical(root / str(native["interface"]))
         if not under(interface, root) or not interface.is_file():
             raise fail("NVP-E-SOURCE", f"native interface is outside package or missing: {interface}")
@@ -283,10 +313,25 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
         if not NAME_RE.fullmatch(dep_name):
             raise fail("NVP-E-IDENTITY", f"invalid dependency name '{dep_name}'")
         if isinstance(raw, str):
-            deps.append(Dependency(dep_name, version=raw))
+            deps.append(Dependency(dep_name, version=raw, source="registry", registry="default"))
         elif isinstance(raw, dict):
+            _check_keys(raw, {"version", "path", "registry", "git", "rev", "kind"},
+                        f"dependency {dep_name}")
+            source_fields = [key for key in ("path", "registry", "git") if key in raw]
+            if len(source_fields) > 1:
+                raise fail("NVP-E-MANIFEST", f"dependency {dep_name} declares multiple sources")
+            if "path" in raw and not isinstance(raw["path"], str):
+                raise fail("NVP-E-MANIFEST", f"dependency {dep_name} path must be a string")
+            if "version" in raw and not isinstance(raw["version"], str):
+                raise fail("NVP-E-MANIFEST", f"dependency {dep_name} version must be a string")
+            if "registry" in raw and not isinstance(raw["registry"], str):
+                raise fail("NVP-E-MANIFEST", f"dependency {dep_name} registry must be a string")
+            if "kind" in raw and raw["kind"] not in ("nova", "native"):
+                raise fail("NVP-E-MANIFEST", f"dependency {dep_name} has invalid kind")
+            if "git" in raw:
+                raise fail("NVP-E-FETCH", f"git dependency source is not implemented: {dep_name}")
             path = canonical(root / raw["path"]) if "path" in raw else None
-            source = "path" if path else ("git" if "git" in raw else "registry")
+            source = "path" if path else "registry"
             deps.append(Dependency(
                 dep_name, version=raw.get("version"), path=path,
                 kind=str(raw.get("kind", "nova")), source=source,
@@ -294,8 +339,22 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
             ))
         else:
             raise fail("NVP-E-MANIFEST", f"dependency {dep_name} has invalid declaration")
+    registries = data.get("registries", {})
+    if not isinstance(registries, dict):
+        raise fail("NVP-E-MANIFEST", "[registries] must be a table")
+    for registry_name, config in registries.items():
+        if not NAME_RE.fullmatch(registry_name) or not isinstance(config, dict):
+            raise fail("NVP-E-MANIFEST", f"invalid registry declaration '{registry_name}'")
+        _check_keys(config, {"index"}, f"registry {registry_name}")
+        if not isinstance(config.get("index"), str):
+            raise fail("NVP-E-MANIFEST", f"registry {registry_name} needs string index path")
+    workspace = data.get("workspace", {})
+    if not isinstance(workspace, dict):
+        raise fail("NVP-E-MANIFEST", "[workspace] must be a table")
+    _check_keys(workspace, {"members", "default_members"}, "[workspace]")
     return Package(root, name, version, edition, kind, manifest_digest, deps, target,
-                   interface, native_compiler, native_standard)
+                   interface, native_compiler, native_standard,
+                   build_target=build_target, build_abi=build_abi)
 
 
 def validate_native_interface(path: Path) -> None:
@@ -343,6 +402,7 @@ class ResolvedGraph:
 MAX_ARCHIVE_FILES = 10000
 MAX_ARCHIVE_FILE_SIZE = 64 * 1024 * 1024
 MAX_ARCHIVE_TOTAL_SIZE = 512 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 
 
 @contextlib.contextmanager
@@ -366,6 +426,12 @@ def cache_lock(path: Path):
 
 
 def _safe_member_name(name: str) -> Path:
+    if name in (".", "./"):
+        return Path(".")
+    if not name:
+        raise fail("NVP-E-ARCHIVE", "empty archive path")
+    if "\\" in name or re.match(r"^[A-Za-z]:", name):
+        raise fail("NVP-E-ARCHIVE", f"non-portable archive path: {name!r}")
     candidate = Path(name)
     if candidate.is_absolute() or ".." in candidate.parts or not candidate.parts:
         raise fail("NVP-E-ARCHIVE", f"unsafe archive path: {name!r}")
@@ -373,8 +439,11 @@ def _safe_member_name(name: str) -> Path:
 
 
 def extract_archive(archive: Path, destination: Path) -> None:
+    if archive.stat().st_size > MAX_ARCHIVE_BYTES:
+        raise fail("NVP-E-ARCHIVE", "compressed archive exceeds size limit")
     temporary = Path(tempfile.mkdtemp(prefix="nvp-extract-", dir=destination.parent))
     count = total = 0
+    seen: set[str] = set()
     try:
         with tarfile.open(archive, "r:*") as stream:
             members = stream.getmembers()
@@ -382,18 +451,23 @@ def extract_archive(archive: Path, destination: Path) -> None:
                 raise fail("NVP-E-ARCHIVE", "archive contains too many entries")
             for member in members:
                 relative = _safe_member_name(member.name)
+                normalized = relative.as_posix().rstrip("/")
+                if normalized in seen:
+                    raise fail("NVP-E-ARCHIVE", f"duplicate archive path: {member.name}")
+                seen.add(normalized)
                 target = temporary / relative
                 if member.isdir():
                     target.mkdir(parents=True, exist_ok=True)
                 elif member.issym() or member.islnk():
+                    if "\\" in member.linkname or re.match(r"^[A-Za-z]:", member.linkname):
+                        raise fail("NVP-E-ARCHIVE", f"non-portable archive link: {member.name}")
                     link = Path(member.linkname)
                     resolved = (target.parent / link).resolve(strict=False)
                     if link.is_absolute() or not under(resolved, temporary):
                         raise fail("NVP-E-ARCHIVE", f"archive link escapes package root: {member.name}")
                     if member.islnk():
                         raise fail("NVP-E-ARCHIVE", "hard links are not supported in package archives")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    os.symlink(member.linkname, target)
+                    raise fail("NVP-E-ARCHIVE", "symbolic links are not supported in package archives")
                 elif member.isfile():
                     count += 1
                     if member.size > MAX_ARCHIVE_FILE_SIZE:
@@ -438,20 +512,29 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
         raise fail("NVP-E-REGISTRY", f"invalid registry index {index_path}: {error}") from error
     if not isinstance(index, dict) or index.get("format") != 1 or not isinstance(index.get("packages"), dict):
         raise fail("NVP-E-REGISTRY", "registry index must use format 1 and contain packages")
+    if set(index) != {"format", "packages"}:
+        raise fail("NVP-E-REGISTRY", "registry index contains unknown fields")
     candidates = index["packages"].get(dependency.name)
     if not isinstance(candidates, list):
         raise fail("NVP-E-REGISTRY", f"registry has no package '{dependency.name}'")
     usable = []
+    seen_versions: set[str] = set()
     for candidate in candidates:
         if not isinstance(candidate, dict):
             raise fail("NVP-E-REGISTRY", f"invalid candidate for {dependency.name}")
+        if set(candidate) - {"version", "archive", "sha256", "target", "abi", "kind"}:
+            raise fail("NVP-E-REGISTRY", f"candidate has unknown fields for {dependency.name}")
         version = candidate.get("version")
         digest = candidate.get("sha256")
         archive_name = candidate.get("archive")
         if (not isinstance(version, str) or not VERSION_RE.fullmatch(version)
                 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                or not isinstance(archive_name, str)):
+                or not isinstance(archive_name, str) or not archive_name):
             raise fail("NVP-E-REGISTRY", f"invalid candidate metadata for {dependency.name}")
+        parse_version(version)
+        if version in seen_versions:
+            raise fail("NVP-E-REGISTRY", f"duplicate version {version} for {dependency.name}")
+        seen_versions.add(version)
         if candidate.get("target", target) != target or candidate.get("abi", abi) != abi:
             continue
         if candidate.get("kind", dependency.kind) != dependency.kind:
@@ -461,7 +544,7 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
         usable.append(candidate)
     if not usable:
         raise fail("NVP-E-REGISTRY", f"no compatible version of {dependency.name} satisfies {dependency.version or '*'}")
-    selected = max(usable, key=lambda item: version_key(item["version"]))
+    selected = max(usable, key=lambda item: (version_key(item["version"]), item["version"]))
     cache_root = project_root / ".nvp" / "cache" / "sha256" / selected["sha256"][:2]
     cached = cache_root / selected["sha256"]
     with cache_lock(cached):
@@ -512,6 +595,8 @@ class Resolver:
         if self.abi != SUPPORTED_ABI:
             raise fail("NVP-E-RESOLVE", f"unsupported ABI profile '{self.abi}'")
         root = load_package(self.root)
+        if root.build_target not in (None, self.target) or root.build_abi not in (None, self.abi):
+            raise fail("NVP-E-RESOLVE", "manifest build target/ABI does not match selected target/ABI")
         self._visit(root)
         return ResolvedGraph(root, self.packages)
 
@@ -543,6 +628,8 @@ class Resolver:
                 raise fail("NVP-E-SOURCE",
                            f"path dependency {dep.name} escapes the project root: {dep.path}")
             child = load_package(child_root, dep.kind)
+            if child.build_target not in (None, self.target) or child.build_abi not in (None, self.abi):
+                raise fail("NVP-E-RESOLVE", f"{child.identity} target/ABI does not match selected target/ABI")
             child.source_type = dep.source
             child.archive_sha256 = registry_digest
             if dep.version and not satisfies(child.version, dep.version):
