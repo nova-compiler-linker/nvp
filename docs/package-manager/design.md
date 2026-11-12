@@ -214,7 +214,8 @@ graphics = { git = "https://example.invalid/graphics.git",
 
 首版依赖来源：
 
-- `registry`：注册表包，必须有版本、归档哈希和签名/信任策略；
+- `registry`：包必须有版本和归档哈希。当前本地 index 仅适用于由用户本地信任的开发源，
+  不提供签名验证；远程来源在签名/信任策略冻结前保持未实现；
 - `path`：本地路径包，解析为规范化绝对路径后纳入锁文件；
 - `git`：仅允许不可变 commit `rev`，不接受浮动 branch/tag 作为锁定结果。
 
@@ -358,8 +359,8 @@ dependencies = []
 ### 8.3 锁文件更新策略
 
 - `nvp up`：按清单解析并更新锁文件；
-- `nvp build --locked`：只读取锁文件，缺失或不匹配即失败；
-- `nvp build --frozen`：不允许网络，也不允许修改锁文件；
+- `nvp resolve/build/fetch --locked`：锁文件缺失或解析结果不匹配即失败；
+- `nvp resolve/build/fetch --frozen`：只用匹配锁定内容和本地缓存，不联网、不改锁；
 - `nvp add`/`remove`：修改直接依赖并重新解析受影响子图；
 - 手工编辑锁文件后必须重新校验哈希和依赖图。
 
