@@ -15,6 +15,7 @@
 - `nvp list`、`nvp tree`、`nvp clean`；
 - `nvp build` 的锁校验、显式模块发现、`nvc` 编译编排和
   `.nvp/build/<target>/nvp-build.json`；
+- 在显式提供 backend executable 时，通过现有 `backend_bridge.py` 生成 `.o`；
 - linker 不可用时的非零失败，不生成伪造可执行文件；
 - 包根外路径依赖拒绝；
 - Python 回归测试：`python3 -m unittest discover -s tests -p 'test_nvp.py'`。

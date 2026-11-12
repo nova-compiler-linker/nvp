@@ -325,7 +325,8 @@ def write_plan(graph: ResolvedGraph, build_root: Path, target: str, abi: str) ->
 
 
 def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
-                  nvc: str, entrypoint: bool) -> None:
+                  nvc: str, entrypoint: bool, backend: str | None,
+                  backend_bridge: Path) -> None:
     target_root = build_root / target
     target_root.mkdir(parents=True, exist_ok=True)
     plan = json.loads((target_root / "nvp-build.json").read_text(encoding="utf-8"))
@@ -345,11 +346,22 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
         result = subprocess.run(command, check=False)
         if result.returncode:
             raise fail("NVP-E-COMPILE", f"nvc failed for {package.identity}")
-        plan["link_inputs"].append({
+        link_input = {
             "package": package.name,
             "llvm_ir": str(output),
             "manifest": str(manifest),
-        })
+        }
+        if backend:
+            object_output = target_root / f"{package.name}.o"
+            backend_result = subprocess.run([
+                sys.executable, str(backend_bridge), "--backend", backend,
+                "--input", str(output), "--manifest", str(manifest),
+                "--output", str(object_output), "--emit", "obj",
+            ], check=False)
+            if backend_result.returncode:
+                raise fail("NVP-E-COMPILE", f"backend failed for {package.identity}")
+            link_input["object"] = str(object_output)
+        plan["link_inputs"].append(link_input)
     write_atomic(target_root / "nvp-build.json",
                  json.dumps(plan, indent=2, ensure_ascii=False) + "\n")
 
@@ -397,8 +409,13 @@ def command_build(args: argparse.Namespace) -> int:
         write_atomic(lock_path, expected_lock)
     build_root = root / ".nvp" / "build"
     plan = write_plan(graph, build_root, args.target, args.abi)
+    if args.backend and not args.nvc:
+        raise fail("NVP-E-COMPILE", "--backend requires --nvc")
     if args.nvc:
-        compile_graph(graph, build_root, args.target, args.abi, args.nvc, args.entrypoint)
+        compile_graph(
+            graph, build_root, args.target, args.abi, args.nvc, args.entrypoint,
+            args.backend, Path(__file__).resolve().parent / "backend_bridge.py",
+        )
     print(plan)
     if not args.allow_dev_link:
         print("nvp: prepared artifacts; nvld is not implemented, no executable was produced",
@@ -454,6 +471,8 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument("--frozen", action="store_true")
     build.add_argument("--no-lock", action="store_true")
     build.add_argument("--nvc", default=None)
+    build.add_argument("--backend", default=None,
+                       help="explicit nova-llvm-backend executable; does not link")
     build.add_argument("--entrypoint", action="store_true")
     build.add_argument("--allow-dev-link", action="store_true")
     build.set_defaults(function=command_build)
