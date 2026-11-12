@@ -30,6 +30,7 @@ VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SUPPORTED_TARGET = "x86_64-unknown-linux-gnu"
 SUPPORTED_ABI = "nova-runtime-v1"
+NVP_VERSION = "0.1.0"
 
 
 class NvpError(Exception):
@@ -498,12 +499,22 @@ def write_atomic(path: Path, content: str) -> None:
     temporary.replace(path)
 
 
-def write_plan(graph: ResolvedGraph, build_root: Path, target: str, abi: str) -> Path:
+def write_plan(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
+               manifest_digest: str, lock_digest: str) -> Path:
     output = build_root / target / "nvp-build.json"
     payload = {
         "schema": 1,
         "target": target,
         "abi": abi,
+        "runtime_profile": abi,
+        "nvp_version": NVP_VERSION,
+        "manifest_sha256": manifest_digest,
+        "lock_sha256": lock_digest,
+        "toolchain": {"nvc": None, "backend": None},
+        "dependency_graph": {
+            package.name: sorted(dependency.name for dependency in package.dependencies)
+            for package in graph.ordered()
+        },
         "linker": {"status": "unavailable", "required": "nvld"},
         "packages": manifest_line(graph),
         "link_inputs": [],
@@ -518,6 +529,13 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
     target_root = build_root / target
     target_root.mkdir(parents=True, exist_ok=True)
     plan = json.loads((target_root / "nvp-build.json").read_text(encoding="utf-8"))
+    plan["toolchain"]["nvc"] = {"path": str(Path(nvc).resolve()),
+                                  "version": _tool_version([nvc, "--version"])}
+    if backend:
+        plan["toolchain"]["backend"] = {
+            "path": str(Path(backend).resolve()),
+            "version": _tool_version([backend, "--version"]),
+        }
     for package in graph.ordered():
         if package.kind != "nova":
             continue
@@ -538,6 +556,10 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
             "package": package.name,
             "llvm_ir": str(output),
             "manifest": str(manifest),
+            "artifacts": [
+                {"path": str(output), "sha256": sha256_file(output)},
+                {"path": str(manifest), "sha256": sha256_file(manifest)},
+            ],
         }
         if backend:
             object_output = target_root / f"{package.name}.o"
@@ -549,9 +571,20 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
             if backend_result.returncode:
                 raise fail("NVP-E-COMPILE", f"backend failed for {package.identity}")
             link_input["object"] = str(object_output)
+            link_input["artifacts"].append(
+                {"path": str(object_output), "sha256": sha256_file(object_output)})
         plan["link_inputs"].append(link_input)
     write_atomic(target_root / "nvp-build.json",
                  json.dumps(plan, indent=2, ensure_ascii=False) + "\n")
+
+
+def _tool_version(command: list[str]) -> str | None:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = (result.stdout or result.stderr).strip()
+    return value.splitlines()[0][:500] if result.returncode == 0 and value else None
 
 
 def command_init(args: argparse.Namespace) -> int:
@@ -652,7 +685,10 @@ def command_build(args: argparse.Namespace) -> int:
     elif not args.no_lock:
         write_atomic(lock_path, expected_lock)
     build_root = root / ".nvp" / "build"
-    plan = write_plan(graph, build_root, args.target, args.abi)
+    manifest_digest = sha256_file(root / "nvp.toml")
+    lock_digest = sha256_file(lock_path) if lock_path.exists() else hashlib.sha256(b"").hexdigest()
+    plan = write_plan(graph, build_root, args.target, args.abi,
+                      manifest_digest, lock_digest)
     if args.backend and not args.nvc:
         raise fail("NVP-E-COMPILE", "--backend requires --nvc")
     if args.nvc:

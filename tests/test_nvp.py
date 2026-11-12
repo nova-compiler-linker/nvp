@@ -76,6 +76,11 @@ class NvpTest(unittest.TestCase):
             self.assertTrue(plan.is_file())
             payload = json.loads(plan.read_text(encoding="utf-8"))
             self.assertEqual(payload["linker"]["status"], "unavailable")
+            self.assertEqual(payload["runtime_profile"], "nova-runtime-v1")
+            self.assertEqual(payload["nvp_version"], "0.1.0")
+            self.assertTrue(payload["manifest_sha256"])
+            self.assertTrue(payload["lock_sha256"])
+            self.assertEqual(payload["dependency_graph"], {"app": []})
             self.assertFalse((root / ".nvp" / "build" / "x86_64-unknown-linux-gnu" / "app").exists())
 
     def test_cycle_is_rejected_at_package_layer(self):
