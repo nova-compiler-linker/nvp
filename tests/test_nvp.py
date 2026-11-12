@@ -116,6 +116,8 @@ class NvpTest(unittest.TestCase):
             self.assertEqual(payload["linker"]["status"], "unavailable")
             self.assertEqual(payload["runtime_profile"], "nova-runtime-v1")
             self.assertEqual(payload["nvp_version"], "0.1.0")
+            self.assertEqual(payload["toolchain"]["nvp"]["version"], "0.1.0")
+            self.assertTrue(payload["toolchain"]["nvp"]["sha256"])
             self.assertTrue(payload["manifest_sha256"])
             self.assertTrue(payload["lock_sha256"])
             self.assertEqual(payload["dependency_graph"], {"app": []})
@@ -320,6 +322,23 @@ class NvpTest(unittest.TestCase):
                 )
                 result = run_nvp("resolve", "--manifest", str(app / "nvp.toml"))
                 self.assertNotEqual(result.returncode, 0)
+
+    def test_registry_index_rejects_duplicate_json_keys(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_registry(root)
+            index = root / "registry/index.json"
+            index.write_text('{"format":1,"format":1,"packages":{}}', encoding="utf-8")
+            app = root / "app"
+            self.make_package(app, "app")
+            manifest = app / "nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                '\n[registries.default]\nindex = "../registry/index.json"\n'
+                '\n[dependencies]\ndep = { version = "^1.0.0", registry = "default" }\n',
+                encoding="utf-8")
+            result = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("duplicate JSON key", result.stderr)
 
     def test_manifest_rejects_unknown_fields_and_target_mismatch(self):
         with tempfile.TemporaryDirectory() as temporary:

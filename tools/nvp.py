@@ -48,6 +48,15 @@ def fail(code: str, message: str) -> NvpError:
     return NvpError(code, message)
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key '{key}'")
+        result[key] = value
+    return result
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -528,8 +537,9 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
     if not under(index_path, project_root.parent) or not index_path.is_file():
         raise fail("NVP-E-REGISTRY", f"local registry index not found or outside workspace root: {index_path}")
     try:
-        index = json.loads(index_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        index = json.loads(index_path.read_text(encoding="utf-8"),
+                            object_pairs_hook=_unique_json_object)
+    except (OSError, UnicodeDecodeError, ValueError) as error:
         raise fail("NVP-E-REGISTRY", f"invalid registry index {index_path}: {error}") from error
     if not isinstance(index, dict) or index.get("format") != 1 or not isinstance(index.get("packages"), dict):
         raise fail("NVP-E-REGISTRY", "registry index must use format 1 and contain packages")
@@ -803,7 +813,12 @@ def write_plan(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
         "nvp_version": NVP_VERSION,
         "manifest_sha256": manifest_digest,
         "lock_sha256": lock_digest,
-        "toolchain": {"nvc": None, "backend": None},
+        "toolchain": {
+            "nvp": {"path": str(Path(__file__).resolve()),
+                    "sha256": sha256_file(Path(__file__).resolve()),
+                    "version": NVP_VERSION},
+            "nvc": None, "backend": None, "backend_bridge": None,
+        },
         "dependency_graph": {
             package.name: sorted(dependency.name for dependency in package.dependencies)
             for package in graph.ordered()
@@ -827,6 +842,8 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
     plan["toolchain"]["nvc"] = _tool_metadata(nvc)
     if backend:
         plan["toolchain"]["backend"] = _tool_metadata(backend)
+        plan["toolchain"]["backend_bridge"] = {
+            "path": str(backend_bridge.resolve()), "sha256": sha256_file(backend_bridge)}
     dependency_exports: dict[str, str] = {}
     for package in graph.build_order():
         if package.kind != "nova":
@@ -850,6 +867,11 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
             "dependency_export_sha256": dependency_digest,
             "compiler": plan["toolchain"]["nvc"],
             "backend": plan["toolchain"]["backend"] if backend else None,
+            "backend_bridge_sha256": (plan["toolchain"]["backend_bridge"]["sha256"]
+                                       if backend else None),
+            "nvp_pipeline": {"version": NVP_VERSION,
+                             "sha256": sha256_file(Path(__file__).resolve()),
+                             "python": list(sys.version_info[:3])},
             "target": target, "abi": abi, "pass_configuration": passes,
             "entrypoint": bool(entrypoint and package is graph.root),
         }
