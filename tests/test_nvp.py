@@ -193,6 +193,22 @@ class NvpTest(unittest.TestCase):
             removed = run_nvp("remove", "dep", "--manifest", str(app / "nvp.toml"))
             self.assertEqual(removed.returncode, 0, removed.stderr)
 
+    def test_native_interface_is_validated_and_recorded_without_execution(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "native_pkg")
+            (root / "native.novai").write_text("function work(x: int) -> int;\n", encoding="utf-8")
+            with (root / "nvp.toml").open("a", encoding="utf-8") as manifest:
+                manifest.write('\n[native]\ninterface = "native.novai"\ncompiler = "cxx"\n'
+                               'standard = "c++17"\n')
+            good = run_nvp("resolve", "--manifest", str(root / "nvp.toml"))
+            self.assertEqual(good.returncode, 0, good.stderr)
+            self.assertIn('"interface_sha256"', good.stdout)
+            (root / "native.novai").write_text("async function work() -> int;\n", encoding="utf-8")
+            bad = run_nvp("resolve", "--manifest", str(root / "nvp.toml"))
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("async declarations are forbidden", bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

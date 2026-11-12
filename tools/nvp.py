@@ -155,6 +155,8 @@ class Package:
     dependencies: list[Dependency] = field(default_factory=list)
     target: str | None = None
     interface: Path | None = None
+    native_compiler: str | None = None
+    native_standard: str | None = None
 
     @property
     def source_digest(self) -> str:
@@ -215,10 +217,21 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
         raise fail("NVP-E-MANIFEST", f"[build] for {name} must be a table")
     target = section.get("targets", {}).get("main") if isinstance(section.get("targets"), dict) else None
     interface = None
+    native_compiler = native_standard = None
+    if kind == "native" and not isinstance(native.get("interface"), str):
+        raise fail("NVP-E-NATIVE", f"native package {name} must declare an interface")
     if isinstance(native, dict) and native.get("interface"):
         interface = canonical(root / str(native["interface"]))
         if not under(interface, root) or not interface.is_file():
             raise fail("NVP-E-SOURCE", f"native interface is outside package or missing: {interface}")
+        validate_native_interface(interface)
+        compiler = native.get("compiler")
+        standard = native.get("standard")
+        if compiler not in ("cc", "cxx") or not isinstance(standard, str):
+            raise fail("NVP-E-NATIVE", f"native package {name} must declare compiler and standard")
+        if native.get("target", SUPPORTED_TARGET) != SUPPORTED_TARGET or native.get("abi", SUPPORTED_ABI) != SUPPORTED_ABI:
+            raise fail("NVP-E-NATIVE", f"native package {name} target/ABI does not match this build")
+        native_compiler, native_standard = compiler, standard
     deps: list[Dependency] = []
     raw_deps = data.get("dependencies", {})
     if not isinstance(raw_deps, dict):
@@ -239,7 +252,25 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
             ))
         else:
             raise fail("NVP-E-MANIFEST", f"dependency {dep_name} has invalid declaration")
-    return Package(root, name, version, edition, kind, manifest_digest, deps, target, interface)
+    return Package(root, name, version, edition, kind, manifest_digest, deps, target,
+                   interface, native_compiler, native_standard)
+
+
+def validate_native_interface(path: Path) -> None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise fail("NVP-E-NATIVE", f"cannot read native interface {path}: {error}") from error
+    text = re.sub(r"#[^\n]*", "", text)
+    text = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', text)
+    if re.search(r"\basync\b", text):
+        raise fail("NVP-E-NATIVE", f"async declarations are forbidden in {path}")
+    if re.search(r"\)\s*\{", text):
+        raise fail("NVP-E-NATIVE", f"function bodies are forbidden in {path}")
+    if re.search(r"\b[A-Za-z_$][\w$]*(?:\s*\[[^]]*\])?\s*=\s*(?!>)", text):
+        raise fail("NVP-E-NATIVE", f"field initializers are forbidden in {path}")
+    if text.count("{") != text.count("}"):
+        raise fail("NVP-E-NATIVE", f"unbalanced class braces in {path}")
 
 
 @dataclass
@@ -466,6 +497,13 @@ def manifest_line(graph: ResolvedGraph) -> list[dict[str, Any]]:
         "source_sha256": package.source_digest,
         "modules": [str(path) for path in package.modules()] if package.kind == "nova" else [],
         "interface": str(package.interface) if package.interface else None,
+        "native": ({
+            "compiler": package.native_compiler,
+            "standard": package.native_standard,
+            "target": SUPPORTED_TARGET,
+            "abi": SUPPORTED_ABI,
+            "interface_sha256": sha256_file(package.interface) if package.interface else None,
+        } if package.kind == "native" else None),
     } for package in graph.ordered()]
 
 
