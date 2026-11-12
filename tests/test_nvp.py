@@ -208,6 +208,13 @@ class NvpTest(unittest.TestCase):
             self.assertTrue((app / ".nvp/cache/sha256").is_dir())
             offline = run_nvp("resolve", "--offline", "--manifest", str(app / "nvp.toml"))
             self.assertEqual(offline.returncode, 0, offline.stderr)
+            cached_source = next((app / ".nvp/cache/sha256").glob("*/*/src/main.nova"))
+            cached_source.write_text("tampered\n", encoding="utf-8")
+            corrupt_offline = run_nvp("resolve", "--offline", "--manifest", str(app / "nvp.toml"))
+            self.assertNotEqual(corrupt_offline.returncode, 0)
+            self.assertIn("offline cache missing", corrupt_offline.stderr)
+            repaired = run_nvp("resolve", "--manifest", str(app / "nvp.toml"))
+            self.assertEqual(repaired.returncode, 0, repaired.stderr)
 
     def test_frozen_resolve_uses_locked_cached_registry_version(self):
         with tempfile.TemporaryDirectory() as temporary:

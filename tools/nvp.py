@@ -209,10 +209,12 @@ class Package:
         for path in sorted(self.root.rglob("*")):
             if path.is_symlink():
                 raise fail("NVP-E-SOURCE", f"symlinks are not allowed in package sources: {path}")
-            if (not path.is_file() or ".nvp" in path.parts or "build" in path.parts
-                    or path.name in ("nvp.lock", ".nvp-archive-sha256", ".nvp-source-sha256")):
+            relative = path.relative_to(self.root)
+            if (not path.is_file() or relative.parts[0] in (".nvp", "build")
+                    or relative in (Path("nvp.lock"), Path(".nvp-archive-sha256"),
+                                    Path(".nvp-source-sha256"))):
                 continue
-            digest.update(path.relative_to(self.root).as_posix().encode())
+            digest.update(relative.as_posix().encode())
             digest.update(path.read_bytes())
         return digest.hexdigest()
 
