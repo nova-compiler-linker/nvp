@@ -635,17 +635,13 @@ def write_plan(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
 
 def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
                   nvc: str, entrypoint: bool, backend: str | None,
-                  backend_bridge: Path) -> None:
+                  backend_bridge: Path, passes: list[str]) -> None:
     target_root = build_root / target
     target_root.mkdir(parents=True, exist_ok=True)
     plan = json.loads((target_root / "nvp-build.json").read_text(encoding="utf-8"))
-    plan["toolchain"]["nvc"] = {"path": str(Path(nvc).resolve()),
-                                  "version": _tool_version([nvc, "--version"])}
+    plan["toolchain"]["nvc"] = _tool_metadata(nvc)
     if backend:
-        plan["toolchain"]["backend"] = {
-            "path": str(Path(backend).resolve()),
-            "version": _tool_version([backend, "--version"]),
-        }
+        plan["toolchain"]["backend"] = _tool_metadata(backend)
     dependency_exports: dict[str, str] = {}
     for package in graph.build_order():
         if package.kind != "nova":
@@ -656,7 +652,6 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
         output = target_root / f"{package.name}.ll"
         manifest = target_root / f"{package.name}.ll.json"
         backend_output = target_root / f"{package.name}.o" if backend else None
-        compiler_version = plan["toolchain"]["nvc"]["version"]
         dependency_digest = hashlib.sha256(json.dumps(
             {name: dependency_exports[name] for name in sorted(dependency_exports)
              if any(item.name == name for item in package.dependencies)},
@@ -667,9 +662,10 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
         "source_type": package.source_type,
         "archive_sha256": package.archive_sha256,
             "dependency_export_sha256": dependency_digest,
-            "compiler_version": compiler_version,
-            "backend_version": plan["toolchain"]["backend"]["version"] if backend else None,
-            "target": target, "abi": abi, "pass_configuration": [],
+            "compiler": plan["toolchain"]["nvc"],
+            "backend": plan["toolchain"]["backend"] if backend else None,
+            "target": target, "abi": abi, "pass_configuration": passes,
+            "entrypoint": bool(entrypoint and package is graph.root),
         }
         cache_key = hashlib.sha256(json.dumps(cache_inputs, sort_keys=True,
             separators=(",", ":")).encode()).hexdigest()
@@ -682,6 +678,8 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
         plan["cache_misses"].append(package.name)
         command = [nvc, "--target", target, "--package", package.name,
                    "--output", str(output), "--manifest", str(manifest)]
+        for pass_name in passes:
+            command.extend(("--pass", pass_name))
         if entrypoint and package is graph.root:
             command.append("--entrypoint")
         command.extend(str(path) for path in modules)
@@ -719,6 +717,14 @@ def _tool_version(command: list[str]) -> str | None:
         return None
     value = (result.stdout or result.stderr).strip()
     return value.splitlines()[0][:500] if result.returncode == 0 and value else None
+
+
+def _tool_metadata(executable: str) -> dict[str, Any]:
+    resolved = shutil.which(executable) or str(Path(executable).resolve())
+    path = Path(resolved)
+    digest = sha256_file(path) if path.is_file() else None
+    return {"path": str(path), "sha256": digest,
+            "version": _tool_version([executable, "--version"])}
 
 
 def _link_input(name: str, output: Path, manifest: Path,
@@ -898,6 +904,7 @@ def command_build(args: argparse.Namespace) -> int:
         compile_graph(
             graph, build_root, args.target, args.abi, args.nvc, args.entrypoint,
             args.backend, Path(__file__).resolve().parent / "backend_bridge.py",
+            args.passes,
         )
     print(plan)
     if not args.allow_dev_link:
@@ -973,6 +980,7 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument("--backend", default=None,
                        help="explicit nova-llvm-backend executable; does not link")
     build.add_argument("--entrypoint", action="store_true")
+    build.add_argument("--pass", dest="passes", action="append", default=[])
     build.add_argument("--allow-dev-link", action="store_true")
     build.set_defaults(function=command_build)
     clean = sub.add_parser("clean", parents=[common])

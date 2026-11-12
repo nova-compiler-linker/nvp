@@ -258,19 +258,28 @@ class NvpTest(unittest.TestCase):
             second_report = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertEqual(second_report["cache_hits"], ["dep", "app"])
             self.assertEqual(counter.read_text(), "2")
-            cached_ir = next((project / ".nvp/cache/artifacts").glob("*/output.ll"))
+            configured = run_nvp("build", "--entrypoint", "--pass", "verify", "--nvc", str(nvc),
+                                 "--manifest", str(project / "nvp.toml"))
+            self.assertEqual(configured.returncode, 4, configured.stderr)
+            configured_report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(configured_report["cache_misses"], ["dep", "app"])
+            self.assertEqual(counter.read_text(), "4")
+            cache_entries = list((project / ".nvp/cache/artifacts").glob("*/cache.json"))
+            default_entry = next(path for path in cache_entries
+                                 if json.loads(path.read_text(encoding="utf-8"))["inputs"]["pass_configuration"] == [])
+            cached_ir = default_entry.parent / "output.ll"
             cached_ir.write_text("corrupt\n", encoding="utf-8")
             damaged = run_nvp("build", "--nvc", str(nvc), "--manifest", str(project / "nvp.toml"))
             self.assertEqual(damaged.returncode, 4, damaged.stderr)
             damaged_report = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertEqual(len(damaged_report["cache_misses"]), 1)
-            self.assertEqual(counter.read_text(), "3")
+            self.assertEqual(counter.read_text(), "5")
             (root / "dep/src/main.nova").write_text("function main() -> int { return 1; }\n", encoding="utf-8")
             third = run_nvp("build", "--nvc", str(nvc), "--manifest", str(project / "nvp.toml"))
             self.assertEqual(third.returncode, 4, third.stderr)
             third_report = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertEqual(third_report["cache_misses"], ["dep", "app"])
-            self.assertEqual(counter.read_text(), "5")
+            self.assertEqual(counter.read_text(), "7")
 
 
 if __name__ == "__main__":
