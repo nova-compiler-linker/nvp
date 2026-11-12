@@ -202,6 +202,7 @@ class Package:
     build_target: str | None = None
     build_abi: str | None = None
     source_reference: str | None = None
+    resolved_source_digest: str | None = None
 
     @property
     def source_digest(self) -> str:
@@ -584,12 +585,17 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
         archive_path = canonical(index_path.parent / selected["archive"])
         if not under(archive_path, index_path.parent) or not archive_path.is_file():
             raise fail("NVP-E-REGISTRY", f"registry archive missing or outside registry: {archive_path}")
-        if sha256_file(archive_path) != selected["sha256"]:
-            raise fail("NVP-E-INTEGRITY", f"archive SHA-256 mismatch for {dependency.name}@{selected['version']}")
+        if archive_path.stat().st_size > MAX_ARCHIVE_BYTES:
+            raise fail("NVP-E-ARCHIVE", "compressed archive exceeds size limit")
         cache_root.mkdir(parents=True, exist_ok=True)
-        stage = Path(tempfile.mkdtemp(prefix="nvp-source-", dir=cache_root)) / "package"
+        stage_parent = Path(tempfile.mkdtemp(prefix="nvp-source-", dir=cache_root))
+        stage = stage_parent / "package"
         try:
-            extract_archive(archive_path, stage)
+            staged_archive = stage_parent / "archive.tar"
+            shutil.copyfile(archive_path, staged_archive)
+            if sha256_file(staged_archive) != selected["sha256"]:
+                raise fail("NVP-E-INTEGRITY", f"archive SHA-256 mismatch for {dependency.name}@{selected['version']}")
+            extract_archive(staged_archive, stage)
             package = load_package(stage, dependency.kind)
             if package.name != dependency.name or package.version != selected["version"]:
                 raise fail("NVP-E-INTEGRITY", "archive package identity does not match registry index")
@@ -598,7 +604,7 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
             (stage / ".nvp-source-sha256").write_text(source_digest + "\n", encoding="ascii")
             stage.replace(cached)
         finally:
-            shutil.rmtree(stage.parent, ignore_errors=True)
+            shutil.rmtree(stage_parent, ignore_errors=True)
     return cached, selected["sha256"]
 
 
@@ -660,7 +666,12 @@ class Resolver:
                        f"package {package.name} has incompatible versions "
                        f"{existing.version} and {package.version}")
         if existing:
+            if (existing.manifest_digest != package.manifest_digest
+                    or existing.resolved_source_digest != package.source_digest):
+                raise fail("NVP-E-RESOLVE",
+                           f"package {package.name}@{package.version} resolves to different contents")
             return
+        package.resolved_source_digest = package.source_digest
         self.packages[package.name] = package
         self.visiting.append(package.identity)
         for dep in package.dependencies:
@@ -718,7 +729,7 @@ def manifest_line(graph: ResolvedGraph) -> list[dict[str, Any]]:
         "kind": package.kind,
         "root": Path(os.path.relpath(package.root, graph.root.root)).as_posix(),
         "manifest_sha256": package.manifest_digest,
-        "source_sha256": package.source_digest,
+        "source_sha256": package.resolved_source_digest or package.source_digest,
         "modules": [Path(os.path.relpath(path, graph.root.root)).as_posix()
                     for path in package.modules()] if package.kind == "nova" else [],
         "interface": Path(os.path.relpath(package.interface, graph.root.root)).as_posix()
@@ -752,7 +763,7 @@ def lock_text(graph: ResolvedGraph, target: str, abi: str) -> str:
             *( [f"archive_sha256 = {toml_quote(package.archive_sha256)}"]
                if package.archive_sha256 else [] ),
             f"manifest_sha256 = {toml_quote(package.manifest_digest)}",
-            f"source_sha256 = {toml_quote(package.source_digest)}",
+            f"source_sha256 = {toml_quote(package.resolved_source_digest or package.source_digest)}",
             "",
         ]
     return "\n".join(lines)
@@ -820,6 +831,7 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
     for package in graph.build_order():
         if package.kind != "nova":
             continue
+        _verify_package_snapshot(package)
         modules = package.modules()
         if not modules:
             raise fail("NVP-E-SOURCE", f"{package.identity} has no Nova modules")
@@ -845,6 +857,10 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
             separators=(",", ":")).encode()).hexdigest()
         cache_entry = build_root.parent / "cache" / "artifacts" / cache_key
         if _restore_artifact_cache(cache_entry, cache_inputs, output, manifest, backend_output):
+            _verify_package_snapshot(package)
+            _verify_tool_snapshot(nvc, plan["toolchain"]["nvc"])
+            if backend:
+                _verify_tool_snapshot(backend, plan["toolchain"]["backend"])
             plan["cache_hits"].append(package.name)
             plan["link_inputs"].append(_link_input(package.name, output, manifest, backend_output))
             dependency_exports[package.name] = sha256_file(manifest)
@@ -877,6 +893,10 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
             ], check=False)
             if backend_result.returncode:
                 raise fail("NVP-E-COMPILE", f"backend failed for {package.identity}")
+        _verify_package_snapshot(package)
+        _verify_tool_snapshot(nvc, plan["toolchain"]["nvc"])
+        if backend:
+            _verify_tool_snapshot(backend, plan["toolchain"]["backend"])
         _store_artifact_cache(cache_entry, cache_inputs, output, manifest, backend_output)
         plan["link_inputs"].append(_link_input(package.name, output, manifest, backend_output))
         dependency_exports[package.name] = sha256_file(manifest)
@@ -891,6 +911,18 @@ def _tool_version(command: list[str]) -> str | None:
         return None
     value = (result.stdout or result.stderr).strip()
     return value.splitlines()[0][:500] if result.returncode == 0 and value else None
+
+
+def _verify_package_snapshot(package: Package) -> None:
+    if (package.resolved_source_digest != package.source_digest
+            or sha256_file(package.root / "nvp.toml") != package.manifest_digest):
+        raise fail("NVP-E-SOURCE", f"package sources changed during build: {package.identity}")
+
+
+def _verify_tool_snapshot(executable: str, snapshot: dict[str, Any]) -> None:
+    current = _tool_metadata(executable)
+    if current != snapshot:
+        raise fail("NVP-E-TOOLCHAIN", f"tool changed during build: {executable}")
 
 
 def _tool_metadata(executable: str) -> dict[str, Any]:

@@ -130,6 +130,42 @@ class NvpTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("package dependency cycle", result.stderr)
 
+    def test_same_package_identity_with_different_content_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root / "app", "app")
+            self.make_package(root / "dep_a", "shared", "1.0.0")
+            self.make_package(root / "dep_b", "shared", "1.0.0")
+            (root / "dep_b/src/main.nova").write_text("function changed() -> int { return 1; }\n", encoding="utf-8")
+            manifest = root / "app/nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                '\n[dependencies]\na = { path = "../dep_a" }\nb = { path = "../dep_b" }\n',
+                encoding="utf-8")
+            result = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("different contents", result.stderr)
+
+    def test_build_rejects_source_mutation_during_compilation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            compiler = root.parent / (root.name + "-mutating-nvc")
+            source = root / "src/main.nova"
+            compiler.write_text(
+                "#!/usr/bin/env python3\nimport pathlib,sys\n"
+                "if '--version' in sys.argv: print('mutator 1'); raise SystemExit(0)\n"
+                "a=sys.argv; pathlib.Path(a[a.index('--output')+1]).write_text('IR')\n"
+                "pathlib.Path(a[a.index('--manifest')+1]).write_text('{}')\n"
+                f"pathlib.Path({str(source)!r}).write_text('changed')\n",
+                encoding="utf-8")
+            compiler.chmod(0o755)
+            result = run_nvp("build", "--nvc", str(compiler), "--manifest", str(root / "nvp.toml"))
+            self.assertNotEqual(result.returncode, 4)
+            self.assertIn("sources changed during build", result.stderr)
+            report = json.loads((root / ".nvp/build/x86_64-unknown-linux-gnu/nvp-build.json").read_text())
+            self.assertEqual(report["link_inputs"], [])
+            compiler.unlink(missing_ok=True)
+
     def test_target_is_explicit_and_not_host_inferred(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
