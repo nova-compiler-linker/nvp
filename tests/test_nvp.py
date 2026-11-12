@@ -422,12 +422,46 @@ class NvpTest(unittest.TestCase):
             root = Path(temporary)
             self.make_package(root, "native_pkg")
             (root / "native.novai").write_text("function work(x: int) -> int;\n", encoding="utf-8")
+            (root / "native.cpp").write_text("int native_work() { return 1; }\n", encoding="utf-8")
             with (root / "nvp.toml").open("a", encoding="utf-8") as manifest:
                 manifest.write('\n[native]\ninterface = "native.novai"\ncompiler = "cxx"\n'
-                               'standard = "c++17"\n')
+                               'standard = "c++17"\nsources = ["native.cpp"]\n')
             good = run_nvp("resolve", "--manifest", str(root / "nvp.toml"))
             self.assertEqual(good.returncode, 0, good.stderr)
             self.assertIn('"interface_sha256"', good.stdout)
+            denied = run_nvp("build", "--manifest", str(root / "nvp.toml"))
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn("--allow-native", denied.stderr)
+            counter = root.parent / (root.name + "-native-calls")
+            compiler = root.parent / (root.name + "-fake-cxx")
+            compiler.write_text(
+                "#!/usr/bin/env python3\nimport pathlib,sys\n"
+                "if '--version' in sys.argv: print('fake-cxx 1'); raise SystemExit(0)\n"
+                "if '-M' in sys.argv:\n"
+                " source=next(x for x in sys.argv if x.endswith('.cpp'))\n"
+                " print('nvp: '+source); raise SystemExit(0)\n"
+                f"count=pathlib.Path({str(counter)!r})\n"
+                "count.write_text(str(int(count.read_text())+1) if count.exists() else '1')\n"
+                "out=pathlib.Path(sys.argv[sys.argv.index('-o')+1]); out.write_bytes(b'ELF-object-fixture')\n",
+                encoding="utf-8")
+            compiler.chmod(0o755)
+            built = run_nvp("build", "--allow-native", "--native-cxx", str(compiler),
+                            "--manifest", str(root / "nvp.toml"))
+            self.assertEqual(built.returncode, 4, built.stderr)
+            report_path = root / ".nvp/build/x86_64-unknown-linux-gnu/nvp-build.json"
+            build_report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(build_report["native_link_inputs"]), 1)
+            self.assertEqual(len(build_report["native_link_inputs"][0]["objects"]), 1)
+            self.assertEqual(build_report["linker"]["status"], "unavailable")
+            self.assertEqual(counter.read_text(), "1")
+            cached = run_nvp("build", "--allow-native", "--native-cxx", str(compiler),
+                             "--manifest", str(root / "nvp.toml"))
+            self.assertEqual(cached.returncode, 4, cached.stderr)
+            cached_report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(cached_report["native_cache_hits"], ["native_pkg:native.cpp"])
+            self.assertEqual(counter.read_text(), "1")
+            compiler.unlink(missing_ok=True)
+            counter.unlink(missing_ok=True)
             (root / "native.novai").write_text("async function work() -> int;\n", encoding="utf-8")
             bad = run_nvp("resolve", "--manifest", str(root / "nvp.toml"))
             self.assertNotEqual(bad.returncode, 0)

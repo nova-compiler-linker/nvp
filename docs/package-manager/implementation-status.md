@@ -25,8 +25,10 @@
   `backend_bridge.py` 生成 `.o`。
 - `nvp-build.json` 记录工具身份、清单/锁摘要、依赖图、目标/ABI/Runtime profile、缓存
   命中和产物摘要；linker 缺失时返回非零，不生成可执行文件。
-- 原生包有 `.novai` 有限结构检查，并记录 compiler、standard、target、ABI 和接口摘要；
-  不执行脚本或原生编译。
+- 原生包有 `.novai` 有限结构检查，并记录 compiler、standard、target、ABI、接口与源文件摘要。
+- 原生 C/C++ 目标文件可通过 `build --allow-native` 编译，且必须显式传入
+  `--native-cc`/`--native-cxx`；只执行固定参数的编译器命令，不运行包脚本、不链接。
+  编译器依赖扫描纳入系统/项目头文件摘要；原生对象也有校验过的内容缓存。
 - Python 回归由 CTest `nvp.unit` 注册。
 
 ## 未实现
@@ -35,7 +37,8 @@
   的本地 index；没有伪装成远程能力。
 - Git 依赖获取。
 - `.novai` 的完整 Nova 语法、类型和别名展开校验；目前的有限结构检查不能替代编译器。
-- C/C++ 编译、原生构建隔离、原生产物缓存与 ABI 自动推断。
+- 原生编译的 OS 级沙箱隔离和 ABI 自动推断。显式 `--allow-native` 是授权开关，
+  不是沙箱；不可信 native 源仍需在隔离构建环境中运行。
 - `nvp run`、`publish`、正式跨工具 lock/index 格式兼容保证。
 - `nvld`、ELF 符号解析/重定位、Runtime 链接和最终可执行程序。
 

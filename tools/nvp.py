@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -68,6 +69,10 @@ def sha256_file(path: Path) -> str:
 
 def canonical(path: Path) -> Path:
     return path.expanduser().resolve(strict=False)
+
+
+def is_absolute_reference(value: str) -> bool:
+    return Path(value).is_absolute() or bool(re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", value))
 
 
 def under(path: Path, root: Path) -> bool:
@@ -213,6 +218,8 @@ class Package:
     build_abi: str | None = None
     source_reference: str | None = None
     resolved_source_digest: str | None = None
+    native_sources: list[Path] = field(default_factory=list)
+    native_include_dirs: list[Path] = field(default_factory=list)
 
     @property
     def source_digest(self) -> str:
@@ -300,14 +307,21 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
     _check_keys(targets, {"main", "library"}, "[package.targets]")
     if any(not isinstance(item, str) for item in targets.values()):
         raise fail("NVP-E-MANIFEST", f"package targets for {name} must be strings")
+    if any(is_absolute_reference(item) for item in targets.values()):
+        raise fail("NVP-E-MANIFEST", f"package target paths for {name} must be relative")
     target = targets.get("main")
     interface = None
     native_compiler = native_standard = None
+    native_sources: list[Path] = []
+    native_include_dirs: list[Path] = []
     if kind == "native" and not isinstance(native.get("interface"), str):
         raise fail("NVP-E-NATIVE", f"native package {name} must declare an interface")
     if isinstance(native, dict) and native.get("interface"):
-        _check_keys(native, {"interface", "compiler", "standard", "target", "abi"}, "[native]")
-        interface = canonical(root / str(native["interface"]))
+        _check_keys(native, {"interface", "compiler", "standard", "target", "abi",
+                             "sources", "include_dirs"}, "[native]")
+        if is_absolute_reference(native["interface"]):
+            raise fail("NVP-E-NATIVE", f"native interface path must be relative: {native['interface']}")
+        interface = canonical(root / native["interface"])
         if not under(interface, root) or not interface.is_file():
             raise fail("NVP-E-SOURCE", f"native interface is outside package or missing: {interface}")
         validate_native_interface(interface)
@@ -315,9 +329,34 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
         standard = native.get("standard")
         if compiler not in ("cc", "cxx") or not isinstance(standard, str):
             raise fail("NVP-E-NATIVE", f"native package {name} must declare compiler and standard")
+        if ((compiler == "cc" and standard not in ("c11", "c17"))
+                or (compiler == "cxx" and standard != "c++17")):
+            raise fail("NVP-E-NATIVE", f"unsupported native compiler standard {compiler}/{standard}")
         if native.get("target", SUPPORTED_TARGET) != SUPPORTED_TARGET or native.get("abi", SUPPORTED_ABI) != SUPPORTED_ABI:
             raise fail("NVP-E-NATIVE", f"native package {name} target/ABI does not match this build")
         native_compiler, native_standard = compiler, standard
+        sources = native.get("sources", [])
+        include_dirs = native.get("include_dirs", [])
+        if not isinstance(sources, list) or not sources or any(not isinstance(item, str) for item in sources):
+            raise fail("NVP-E-NATIVE", f"native package {name} needs a non-empty string sources list")
+        if not isinstance(include_dirs, list) or any(not isinstance(item, str) for item in include_dirs):
+            raise fail("NVP-E-NATIVE", f"native package {name} include_dirs must be strings")
+        for source in sources:
+            if is_absolute_reference(source):
+                raise fail("NVP-E-NATIVE", f"native source path must be relative: {source}")
+            source_path = canonical(root / source)
+            if (not under(source_path, root) or not source_path.is_file()
+                    or source_path.suffix.lower() not in ({".c"} if compiler == "cc"
+                                                          else {".cc", ".cpp", ".cxx"})):
+                raise fail("NVP-E-NATIVE", f"invalid native source for {compiler}: {source}")
+            native_sources.append(source_path)
+        for include in include_dirs:
+            if is_absolute_reference(include):
+                raise fail("NVP-E-NATIVE", f"native include path must be relative: {include}")
+            include_path = canonical(root / include)
+            if not under(include_path, root) or not include_path.is_dir():
+                raise fail("NVP-E-NATIVE", f"invalid native include directory: {include}")
+            native_include_dirs.append(include_path)
     deps: list[Dependency] = []
     raw_deps = data.get("dependencies", {})
     if not isinstance(raw_deps, dict):
@@ -336,6 +375,8 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
                 raise fail("NVP-E-MANIFEST", f"dependency {dep_name} declares multiple sources")
             if "path" in raw and not isinstance(raw["path"], str):
                 raise fail("NVP-E-MANIFEST", f"dependency {dep_name} path must be a string")
+            if "path" in raw and is_absolute_reference(raw["path"]):
+                raise fail("NVP-E-MANIFEST", f"dependency {dep_name} path must be relative")
             if "version" in raw and not isinstance(raw["version"], str):
                 raise fail("NVP-E-MANIFEST", f"dependency {dep_name} version must be a string")
             if "registry" in raw and not isinstance(raw["registry"], str):
@@ -362,13 +403,17 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
         _check_keys(config, {"index"}, f"registry {registry_name}")
         if not isinstance(config.get("index"), str):
             raise fail("NVP-E-MANIFEST", f"registry {registry_name} needs string index path")
+        if is_absolute_reference(config["index"]):
+            raise fail("NVP-E-MANIFEST", f"registry {registry_name} index path must be relative")
     workspace = data.get("workspace", {})
     if not isinstance(workspace, dict):
         raise fail("NVP-E-MANIFEST", "[workspace] must be a table")
     _check_keys(workspace, {"members", "default_members"}, "[workspace]")
     return Package(root, name, version, edition, kind, manifest_digest, deps, target,
                    interface, native_compiler, native_standard,
-                   build_target=build_target, build_abi=build_abi)
+                   build_target=build_target, build_abi=build_abi,
+                   native_sources=sorted(native_sources),
+                   native_include_dirs=sorted(native_include_dirs))
 
 
 def validate_native_interface(path: Path) -> None:
@@ -754,6 +799,8 @@ def manifest_line(graph: ResolvedGraph) -> list[dict[str, Any]]:
             "target": SUPPORTED_TARGET,
             "abi": SUPPORTED_ABI,
             "interface_sha256": sha256_file(package.interface) if package.interface else None,
+            "sources": [{"path": Path(os.path.relpath(path, package.root)).as_posix(),
+                         "sha256": sha256_file(path)} for path in package.native_sources],
         } if package.kind == "native" else None),
     } for package in graph.ordered()]
 
@@ -830,8 +877,11 @@ def write_plan(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
         "linker": {"status": "unavailable", "required": "nvld"},
         "packages": manifest_line(graph),
         "link_inputs": [],
+        "native_link_inputs": [],
         "cache_hits": [],
         "cache_misses": [],
+        "native_cache_hits": [],
+        "native_cache_misses": [],
     }
     write_atomic(output, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     return output
@@ -928,6 +978,204 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
         dependency_exports[package.name] = sha256_file(manifest)
     write_atomic(target_root / "nvp-build.json",
                  json.dumps(plan, indent=2, ensure_ascii=False) + "\n")
+
+
+def compile_native_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
+                         cc: str | None, cxx: str | None,
+                         plan_path: Path) -> None:
+    target_root = build_root / target
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    native_packages = [package for package in graph.build_order() if package.kind == "native"]
+    plan["toolchain"]["native"] = {}
+    environment = {"PATH": os.defpath, "LC_ALL": "C", "LANG": "C"}
+    for family, executable in (("cc", cc), ("cxx", cxx)):
+        if any(package.native_compiler == family for package in native_packages):
+            if not executable:
+                raise fail("NVP-E-NATIVE", f"native {family} compiler must be explicitly provided")
+            plan["toolchain"]["native"][family] = _tool_metadata(executable)
+    for package in native_packages:
+        _verify_package_snapshot(package)
+        executable = cc if package.native_compiler == "cc" else cxx
+        assert executable is not None
+        tool = plan["toolchain"]["native"][package.native_compiler]
+        include_inputs = [{"path": Path(os.path.relpath(directory, package.root)).as_posix(),
+                           "files": _directory_digest(directory)}
+                          for directory in package.native_include_dirs]
+        cache_inputs = {
+            "schema": 1,
+            "package": package.name,
+            "source_sha256": package.resolved_source_digest,
+            "manifest_sha256": package.manifest_digest,
+            "interface_sha256": sha256_file(package.interface),
+            "compiler": tool,
+            "standard": package.native_standard,
+            "target": target,
+            "abi": abi,
+            "compiler_flags": (["-fPIC", "-fno-exceptions"]
+                               if package.native_compiler == "cxx" else ["-fPIC"]),
+            "sources": [{"path": path.relative_to(package.root).as_posix(),
+                         "sha256": sha256_file(path)} for path in package.native_sources],
+            "include_inputs": include_inputs,
+            "nvp_sha256": sha256_file(Path(__file__).resolve()),
+        }
+        package_objects: list[dict[str, str]] = []
+        for index, source in enumerate(package.native_sources):
+            compiler_dependencies = _native_dependencies(
+                executable, package, source, target, environment)
+            _verify_tool_snapshot(executable, tool)
+            _verify_native_dependencies(package, compiler_dependencies)
+            object_inputs = dict(cache_inputs)
+            object_inputs["current_source"] = {
+                "path": source.relative_to(package.root).as_posix(),
+                "sha256": sha256_file(source),
+            }
+            object_inputs["compiler_dependencies"] = compiler_dependencies
+            key = hashlib.sha256(json.dumps(object_inputs, sort_keys=True,
+                                            separators=(",", ":")).encode()).hexdigest()
+            cache_entry = build_root.parent / "cache" / "artifacts" / f"native-{key}"
+            object_name = f"{package.name}_{index}_{source.stem}.o"
+            output = target_root / object_name
+            if _restore_native_cache(cache_entry, object_inputs, output):
+                _verify_package_snapshot(package)
+                _verify_native_dependencies(package, compiler_dependencies)
+                _verify_tool_snapshot(executable, tool)
+                plan["native_cache_hits"].append(f"{package.name}:{source.name}")
+            else:
+                plan["native_cache_misses"].append(f"{package.name}:{source.name}")
+                stage = Path(tempfile.mkdtemp(prefix="nvp-native-", dir=target_root))
+                staged_object = stage / object_name
+                command = [executable, f"--target={target}",
+                           f"-std={package.native_standard}", *cache_inputs["compiler_flags"],
+                           "-c", str(source),
+                           "-o", str(staged_object)]
+                for directory in package.native_include_dirs:
+                    command.extend(("-I", str(directory)))
+                try:
+                    result = subprocess.run(command, check=False, stdin=subprocess.DEVNULL,
+                                            env=environment, timeout=300)
+                    if result.returncode or not staged_object.is_file() or staged_object.stat().st_size == 0:
+                        raise fail("NVP-E-NATIVE", f"native compiler failed for {package.identity}:{source.name}")
+                    _verify_package_snapshot(package)
+                    _verify_native_dependencies(package, compiler_dependencies)
+                    _verify_tool_snapshot(executable, tool)
+                    staged_object.replace(output)
+                    _store_native_cache(cache_entry, object_inputs, output)
+                except subprocess.TimeoutExpired as error:
+                    raise fail("NVP-E-NATIVE", f"native compile timed out for {package.identity}:{source.name}") from error
+                finally:
+                    shutil.rmtree(stage, ignore_errors=True)
+            package_objects.append({"path": str(output), "sha256": sha256_file(output)})
+        plan["native_link_inputs"].append({
+            "package": package.name,
+            "interface_sha256": sha256_file(package.interface),
+            "compiler": tool,
+            "standard": package.native_standard,
+            "target": target,
+            "abi": abi,
+            "inputs": cache_inputs["sources"],
+            "compiler_dependencies": compiler_dependencies,
+            "objects": package_objects,
+        })
+    write_atomic(plan_path, json.dumps(plan, indent=2, ensure_ascii=False) + "\n")
+
+
+def _directory_digest(directory: Path) -> list[dict[str, str]]:
+    result = []
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink():
+            raise fail("NVP-E-NATIVE", f"symlink in native include directory: {path}")
+        if path.is_file():
+            result.append({"path": path.relative_to(directory).as_posix(),
+                           "sha256": sha256_file(path)})
+    return result
+
+
+def _native_dependencies(executable: str, package: Package, source: Path,
+                         target: str, environment: dict[str, str]) -> list[dict[str, str]]:
+    command = [executable, f"--target={target}", f"-std={package.native_standard}",
+               "-M", "-MT", "nvp"]
+    for directory in package.native_include_dirs:
+        command.extend(("-I", str(directory)))
+    command.append(str(source))
+    try:
+        result = subprocess.run(command, check=False, capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, env=environment,
+                                cwd=package.root, timeout=300)
+    except subprocess.TimeoutExpired as error:
+        raise fail("NVP-E-NATIVE", f"native dependency scan timed out for {source.name}") from error
+    if result.returncode:
+        raise fail("NVP-E-NATIVE", f"native dependency scan failed for {source.name}: {result.stderr.strip()}")
+    flattened = result.stdout.replace("\\\n", " ").replace("\\\r\n", " ")
+    if ":" not in flattened:
+        raise fail("NVP-E-NATIVE", f"invalid native dependency output for {source.name}")
+    try:
+        names = shlex.split(flattened.split(":", 1)[1])
+    except ValueError as error:
+        raise fail("NVP-E-NATIVE", f"invalid native dependency output for {source.name}") from error
+    dependencies: list[dict[str, str]] = []
+    for name in sorted(set(names)):
+        path = canonical(package.root / name)
+        if not path.is_file():
+            raise fail("NVP-E-NATIVE", f"compiler dependency is missing: {name}")
+        display = (path.relative_to(package.root).as_posix()
+                   if under(path, package.root) else str(path))
+        dependencies.append({"path": display, "sha256": sha256_file(path)})
+    if not any(item["sha256"] == sha256_file(source) for item in dependencies):
+        raise fail("NVP-E-NATIVE", f"dependency scan omitted source file: {source.name}")
+    return dependencies
+
+
+def _verify_native_dependencies(package: Package,
+                               dependencies: list[dict[str, str]]) -> None:
+    for dependency in dependencies:
+        path = Path(dependency["path"])
+        if not path.is_absolute():
+            path = package.root / path
+        if not path.is_file() or sha256_file(path) != dependency["sha256"]:
+            raise fail("NVP-E-NATIVE", f"native compiler input changed during build: {path}")
+
+
+def _restore_native_cache(entry: Path, inputs: dict[str, Any], output: Path) -> bool:
+    try:
+        with cache_lock(entry):
+            metadata = json.loads((entry / "cache.json").read_text(encoding="utf-8"))
+            cached = entry / "output.o"
+            if (metadata.get("inputs") != inputs or not cached.is_file()
+                    or sha256_file(cached) != metadata.get("output_sha256")):
+                return False
+            shutil.copyfile(cached, output)
+            return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _store_native_cache(entry: Path, inputs: dict[str, Any], output: Path) -> None:
+    with cache_lock(entry):
+        if _restore_native_cache_unlocked(entry, inputs):
+            return
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix="nvp-native-cache-", dir=entry.parent))
+        try:
+            cached = stage / "output.o"
+            shutil.copyfile(output, cached)
+            write_atomic(stage / "cache.json", json.dumps({
+                "inputs": inputs, "output_sha256": sha256_file(cached)},
+                sort_keys=True) + "\n")
+            if entry.exists():
+                shutil.rmtree(entry)
+            stage.replace(entry)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+def _restore_native_cache_unlocked(entry: Path, inputs: dict[str, Any]) -> bool:
+    try:
+        metadata = json.loads((entry / "cache.json").read_text(encoding="utf-8"))
+        cached = entry / "output.o"
+        return (metadata.get("inputs") == inputs and cached.is_file()
+                and sha256_file(cached) == metadata.get("output_sha256"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def _tool_version(command: list[str]) -> str | None:
@@ -1121,6 +1369,13 @@ def command_update(args: argparse.Namespace) -> int:
 
 def command_build(args: argparse.Namespace) -> int:
     graph, root = resolve_from_args(args)
+    native_packages = [package for package in graph.ordered() if package.kind == "native"]
+    if native_packages and not args.allow_native:
+        raise fail("NVP-E-NATIVE", "native compilation requires explicit --allow-native")
+    if any(package.native_compiler == "cc" for package in native_packages) and not args.native_cc:
+        raise fail("NVP-E-NATIVE", "provide --native-cc for native C packages")
+    if any(package.native_compiler == "cxx" for package in native_packages) and not args.native_cxx:
+        raise fail("NVP-E-NATIVE", "provide --native-cxx for native C++ packages")
     lock_path = root / "nvp.lock"
     expected_lock = lock_text(graph, args.target, args.abi)
     if args.locked or args.frozen:
@@ -1141,6 +1396,9 @@ def command_build(args: argparse.Namespace) -> int:
             args.backend, Path(__file__).resolve().parent / "backend_bridge.py",
             args.passes,
         )
+    if native_packages:
+        compile_native_graph(graph, build_root, args.target, args.abi,
+                             args.native_cc, args.native_cxx, plan)
     print(plan)
     if not args.allow_dev_link:
         print("nvp: prepared artifacts; nvld is not implemented, no executable was produced",
@@ -1223,6 +1481,10 @@ def parser() -> argparse.ArgumentParser:
                        help="explicit nova-llvm-backend executable; does not link")
     build.add_argument("--entrypoint", action="store_true")
     build.add_argument("--pass", dest="passes", action="append", default=[])
+    build.add_argument("--allow-native", action="store_true",
+                       help="compile declared native sources with explicit compilers")
+    build.add_argument("--native-cc", default=None)
+    build.add_argument("--native-cxx", default=None)
     build.add_argument("--allow-dev-link", action="store_true")
     build.set_defaults(function=command_build)
     clean = sub.add_parser("clean", parents=[common])
