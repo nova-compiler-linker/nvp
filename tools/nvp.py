@@ -700,6 +700,9 @@ class Resolver:
                 raise fail("NVP-E-SOURCE",
                            f"path dependency {dep.name} escapes the project root: {dep.path}")
             child = load_package(child_root, dep.kind)
+            if child.name != dep.name:
+                raise fail("NVP-E-IDENTITY",
+                           f"dependency '{dep.name}' resolved to package '{child.name}'")
             if child.build_target not in (None, self.target) or child.build_abi not in (None, self.abi):
                 raise fail("NVP-E-RESOLVE", f"{child.identity} target/ABI does not match selected target/ABI")
             child.source_type = dep.source

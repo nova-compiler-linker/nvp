@@ -136,12 +136,14 @@ class NvpTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.make_package(root / "app", "app")
-            self.make_package(root / "dep_a", "shared", "1.0.0")
-            self.make_package(root / "dep_b", "shared", "1.0.0")
-            (root / "dep_b/src/main.nova").write_text("function changed() -> int { return 1; }\n", encoding="utf-8")
+            self.make_package(root / "depa", "depa", dependency=("shared", "../shared_a"))
+            self.make_package(root / "depb", "depb", dependency=("shared", "../shared_b"))
+            self.make_package(root / "shared_a", "shared", "1.0.0")
+            self.make_package(root / "shared_b", "shared", "1.0.0")
+            (root / "shared_b/src/main.nova").write_text("function changed() -> int { return 1; }\n", encoding="utf-8")
             manifest = root / "app/nvp.toml"
             manifest.write_text(manifest.read_text(encoding="utf-8") +
-                '\n[dependencies]\na = { path = "../dep_a" }\nb = { path = "../dep_b" }\n',
+                '\n[dependencies]\ndepa = { path = "../depa" }\ndepb = { path = "../depb" }\n',
                 encoding="utf-8")
             result = run_nvp("resolve", "--manifest", str(manifest))
             self.assertNotEqual(result.returncode, 0)
@@ -186,6 +188,18 @@ class NvpTest(unittest.TestCase):
             result = run_nvp("resolve", "--manifest", str(root / "app" / "nvp.toml"))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("escapes the project root", result.stderr)
+
+    def test_dependency_name_must_match_resolved_package(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root / "app", "app")
+            self.make_package(root / "actual", "actual")
+            manifest = root / "app/nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                '\n[dependencies]\nexpected = { path = "../actual" }\n', encoding="utf-8")
+            result = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("resolved to package 'actual'", result.stderr)
 
     def make_registry(self, root, package_name="dep", version="1.2.0", malicious=False):
         registry = root / "registry"
