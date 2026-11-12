@@ -2,6 +2,7 @@
 import json
 import hashlib
 import os
+import shutil
 import tarfile
 import subprocess
 import tempfile
@@ -316,6 +317,46 @@ class NvpTest(unittest.TestCase):
             self.assertEqual(frozen.returncode, 0, frozen.stderr)
             self.assertEqual((app / "nvp.lock").read_text(encoding="utf-8"), locked_text)
 
+    def test_pinned_local_git_source_and_frozen_cache(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repository = root / "git-dep"
+            self.make_package(repository, "dep", "1.4.0")
+            subprocess.run(["git", "init", "--quiet", str(repository)], check=True)
+            subprocess.run(["git", "-C", str(repository), "add", "nvp.toml", "src/main.nova"], check=True)
+            subprocess.run(["git", "-C", str(repository), "-c", "user.name=nvp-test",
+                            "-c", "user.email=nvp@example.invalid", "commit", "--quiet", "-m", "fixture"],
+                           check=True)
+            revision = subprocess.run(["git", "-C", str(repository), "rev-parse", "HEAD"],
+                                      check=True, text=True, capture_output=True).stdout.strip()
+            app = root / "app"
+            self.make_package(app, "app")
+            manifest = app / "nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                f'\n[dependencies]\ndep = {{ git = "{repository.as_uri()}", rev = "{revision}" }}\n',
+                encoding="utf-8")
+            resolved = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertEqual(resolved.returncode, 0, resolved.stderr)
+            lock = (app / "nvp.lock").read_text(encoding="utf-8")
+            self.assertIn(f'git_revision = "{revision}"', lock)
+            self.assertIn('source_type = "git"', lock)
+            shutil.rmtree(app / ".nvp/cache/git")
+            frozen = run_nvp("resolve", "--frozen", "--manifest", str(manifest))
+            self.assertEqual(frozen.returncode, 0, frozen.stderr)
+
+    def test_https_git_requires_explicit_network_authorization(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            manifest = root / "nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                '\n[dependencies]\ndep = { git = "https://example.invalid/dep.git", '
+                'rev = "0123456789abcdef0123456789abcdef01234567" }\n',
+                encoding="utf-8")
+            result = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires --allow-network", result.stderr)
+
     def test_clean_cache_preserves_manifest_and_lock(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -381,6 +422,26 @@ class NvpTest(unittest.TestCase):
             result = run_nvp("resolve", "--manifest", str(manifest))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("duplicate JSON key", result.stderr)
+
+    def test_managed_cache_symlink_cannot_redirect_writes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_registry(root)
+            app = root / "app"
+            self.make_package(app, "app")
+            manifest = app / "nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                '\n[registries.default]\nindex = "../registry/index.json"\n'
+                '\n[dependencies]\ndep = { version = "^1.0.0", registry = "default" }\n',
+                encoding="utf-8")
+            (app / ".nvp").mkdir()
+            outside = root / "outside-cache"
+            outside.mkdir()
+            (app / ".nvp/cache").symlink_to(outside, target_is_directory=True)
+            result = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("symlink", result.stderr)
+            self.assertEqual(list(outside.iterdir()), [])
 
     def test_manifest_rejects_unknown_fields_and_target_mismatch(self):
         with tempfile.TemporaryDirectory() as temporary:

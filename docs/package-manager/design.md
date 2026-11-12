@@ -216,11 +216,12 @@ graphics = { git = "https://example.invalid/graphics.git",
 
 - `registry`：包必须有版本和归档哈希。当前本地 index 仅适用于由用户本地信任的开发源，
   不提供签名验证；远程来源在签名/信任策略冻结前保持未实现；
-- `path`：本地路径包，解析为规范化绝对路径后纳入锁文件；
-- `git`：仅允许不可变 commit `rev`，不接受浮动 branch/tag 作为锁定结果。
+- `path`：本地相对路径包，规范化后以 workspace 相对来源写入锁文件；
+- `git`：仅允许 HTTPS 或本地 `file://`，并且必须指定完整不可变 commit `rev`；
+  HTTPS 获取要求显式 `--allow-network`。Git hooks、全局配置和子模块递归关闭。
 
-如果首版暂不实现 Git 获取，应保留字段但在解析阶段报告“不支持来源类型”，
-不能静默退回 registry。
+当前 Git 来源不验证 commit 签名；锁文件固定 commit、归档摘要和源树摘要。HTTPS Git
+仅用于显式信任的来源，不等同于有签名和信任根的生产 registry。
 
 ### 6.4 原生包声明
 

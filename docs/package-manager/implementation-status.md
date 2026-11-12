@@ -14,6 +14,8 @@
   caret/tilde/逗号区间；拒绝非法版本和重复 registry 版本候选。
 - 项目内 path 依赖、本地 registry `format: 1` JSON index、按约束选最高版本；lock
   format 2 固定相对来源引用、registry 版本、归档摘要和源树摘要。frozen 优先从已校验缓存重建锁定包。
+- 固定完整 commit 的 Git 依赖，支持 HTTPS 和本地 `file://`；HTTPS 需要显式
+  `--allow-network`。禁用 hooks、全局配置和子模块递归，归档经过同一套安全检查。
 - SHA-256 source/artifact cache、缓存损坏检测、原子发布和并发锁；artifact cache key
   包含源码/清单/依赖导出、编译器和 backend 二进制摘要及版本、target、ABI、Pass 与
   entrypoint 配置。
@@ -35,7 +37,8 @@
 
 - 远程 registry 下载、认证、签名验证、信任根和发布协议。当前 registry 仅为显式配置
   的本地 index；没有伪装成远程能力。
-- Git 依赖获取。
+- Git commit 签名验证和远程来源身份策略；当前 HTTPS Git 只保证 commit/hash 固定，
+  使用前仍须由项目维护者信任来源。
 - `.novai` 的完整 Nova 语法、类型和别名展开校验；目前的有限结构检查不能替代编译器。
 - 原生编译的 OS 级沙箱隔离和 ABI 自动推断。显式 `--allow-native` 是授权开关，
   不是沙箱；不可信 native 源仍需在隔离构建环境中运行。

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import tarfile
 import time
+from urllib.parse import urlparse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,20 @@ def canonical(path: Path) -> Path:
 
 def is_absolute_reference(value: str) -> bool:
     return Path(value).is_absolute() or bool(re.match(r"^(?:[A-Za-z]:[\\/]|\\\\)", value))
+
+
+def ensure_no_symlink_components(root: Path, path: Path) -> None:
+    root = root.absolute()
+    path = path.absolute()
+    try:
+        relative = path.relative_to(root)
+    except ValueError as error:
+        raise fail("NVP-E-PATH", f"managed path escapes project root: {path}") from error
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise fail("NVP-E-PATH", f"managed path contains a symbolic link: {current}")
 
 
 def under(path: Path, root: Path) -> bool:
@@ -197,6 +212,8 @@ class Dependency:
     kind: str = "nova"
     source: str = "path"
     registry: str | None = None
+    git_url: str | None = None
+    git_rev: str | None = None
 
 
 @dataclass
@@ -220,6 +237,7 @@ class Package:
     resolved_source_digest: str | None = None
     native_sources: list[Path] = field(default_factory=list)
     native_include_dirs: list[Path] = field(default_factory=list)
+    git_revision: str | None = None
 
     @property
     def source_digest(self) -> str:
@@ -384,7 +402,28 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
             if "kind" in raw and raw["kind"] not in ("nova", "native"):
                 raise fail("NVP-E-MANIFEST", f"dependency {dep_name} has invalid kind")
             if "git" in raw:
-                raise fail("NVP-E-FETCH", f"git dependency source is not implemented: {dep_name}")
+                revision = raw.get("rev")
+                url = raw["git"]
+                if not isinstance(url, str) or not isinstance(revision, str) or not re.fullmatch(
+                        r"(?:[0-9a-f]{40}|[0-9a-f]{64})", revision):
+                    raise fail("NVP-E-MANIFEST", f"git dependency {dep_name} needs a full immutable rev")
+                parsed_url = urlparse(url)
+                if parsed_url.scheme not in ("https", "file") or parsed_url.username or parsed_url.password:
+                    raise fail("NVP-E-MANIFEST", f"git dependency {dep_name} URL must use HTTPS or file:// without credentials")
+                if parsed_url.scheme == "https" and (not parsed_url.hostname or parsed_url.query or parsed_url.fragment):
+                    raise fail("NVP-E-MANIFEST", f"invalid HTTPS git URL for {dep_name}")
+                if parsed_url.scheme == "file" and (parsed_url.netloc not in ("", "localhost")
+                                                       or not parsed_url.path or parsed_url.query
+                                                       or parsed_url.fragment):
+                    raise fail("NVP-E-MANIFEST", f"invalid file git URL for {dep_name}")
+                if "version" in raw and not isinstance(raw["version"], str):
+                    raise fail("NVP-E-MANIFEST", f"dependency {dep_name} version must be a string")
+                deps.append(Dependency(dep_name, version=raw.get("version"),
+                                       kind=str(raw.get("kind", "nova")), source="git",
+                                       git_url=url, git_rev=revision))
+                continue
+            if "rev" in raw:
+                raise fail("NVP-E-MANIFEST", f"dependency {dep_name} rev requires git source")
             path = canonical(root / raw["path"]) if "path" in raw else None
             source = "path" if path else "registry"
             deps.append(Dependency(
@@ -627,15 +666,10 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
     selected = max(usable, key=lambda item: (version_key(item["version"]), item["version"]))
     cache_root = project_root / ".nvp" / "cache" / "sha256" / selected["sha256"][:2]
     cached = cache_root / selected["sha256"]
+    ensure_no_symlink_components(project_root, cached)
+    if _cached_source(project_root, dependency, selected["version"], selected["sha256"]):
+        return cached, selected["sha256"]
     with cache_lock(cached):
-        marker = cached / ".nvp-archive-sha256"
-        source_marker = cached / ".nvp-source-sha256"
-        if cached.is_dir() and (cached / "nvp.toml").is_file() and marker.is_file() and source_marker.is_file():
-            if marker.read_text(encoding="ascii").strip() == selected["sha256"]:
-                cached_package = load_package(cached, dependency.kind)
-                if source_marker.read_text(encoding="ascii").strip() == cached_package.source_digest:
-                    return cached, selected["sha256"]
-            shutil.rmtree(cached)
         if offline:
             raise fail("NVP-E-FETCH", f"offline cache missing {dependency.name}@{selected['version']} sha256:{selected['sha256']}")
         archive_path = canonical(index_path.parent / selected["archive"])
@@ -664,14 +698,167 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
     return cached, selected["sha256"]
 
 
+def _cached_source(project_root: Path, dependency: Dependency, version: str,
+                  archive_digest: str) -> Path | None:
+    cached = project_root / ".nvp" / "cache" / "sha256" / archive_digest[:2] / archive_digest
+    ensure_no_symlink_components(project_root, cached)
+    with cache_lock(cached):
+        marker = cached / ".nvp-archive-sha256"
+        source_marker = cached / ".nvp-source-sha256"
+        if not ((cached / "nvp.toml").is_file() and marker.is_file() and source_marker.is_file()):
+            return None
+        try:
+            package = load_package(cached, dependency.kind)
+            if (marker.read_text(encoding="ascii").strip() == archive_digest
+                    and source_marker.read_text(encoding="ascii").strip() == package.source_digest
+                    and package.name == dependency.name and package.version == version):
+                return cached
+        except (OSError, UnicodeError, NvpError):
+            pass
+        shutil.rmtree(cached, ignore_errors=True)
+    return None
+
+
+def resolve_git(project_root: Path, dependency: Dependency, target: str, abi: str,
+                offline: bool, allow_network: bool,
+                locked_entry: dict[str, Any] | None = None) -> tuple[Path, str, str]:
+    assert dependency.git_url and dependency.git_rev
+    revision = dependency.git_rev
+    if locked_entry and locked_entry.get("source_type") == "git":
+        if (locked_entry.get("git_revision") != revision
+                or locked_entry.get("source") != f"git:{dependency.git_url}#{revision}"):
+            raise fail("NVP-E-LOCK", f"git source drift for {dependency.name}")
+        digest = locked_entry.get("archive_sha256")
+        version = locked_entry.get("version")
+        if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) and isinstance(version, str):
+            cached = _cached_source(project_root, dependency, version, digest)
+            if cached:
+                return cached, digest, revision
+            if offline:
+                raise fail("NVP-E-FETCH", f"frozen git cache missing for {dependency.name}@{revision}")
+    parsed = urlparse(dependency.git_url)
+    local = parsed.scheme == "file"
+    git = shutil.which("git")
+    if not git:
+        raise fail("NVP-E-TOOLCHAIN", "git executable is required for git dependencies")
+    url_key = hashlib.sha256(dependency.git_url.encode()).hexdigest()
+    repo = project_root / ".nvp" / "cache" / "git" / f"{url_key}.git"
+    ensure_no_symlink_components(project_root, repo)
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    environment = {
+        "PATH": os.defpath,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ALLOW_PROTOCOL": "https:file",
+        "LC_ALL": "C", "LANG": "C",
+    }
+    with cache_lock(repo):
+        if not repo.is_dir():
+            init = subprocess.run([git, "-c", f"init.templateDir={os.devnull}",
+                                   "init", "--bare", str(repo)], check=False,
+                                  capture_output=True, text=True, env=environment, timeout=30)
+            if init.returncode:
+                raise fail("NVP-E-GIT", f"cannot initialize git cache: {init.stderr.strip()}")
+        has_commit = subprocess.run(
+            [git, "--git-dir", str(repo), "cat-file", "-e", f"{revision}^{{commit}}"],
+            check=False, capture_output=True, text=True, env=environment, timeout=30)
+        if has_commit.returncode:
+            if not local and (offline or not allow_network):
+                raise fail("NVP-E-FETCH", f"HTTPS git fetch for {dependency.name} requires --allow-network and online mode")
+            fetch = subprocess.run([
+                git, "-c", f"core.hooksPath={os.devnull}", "--git-dir", str(repo),
+                "fetch", "--no-tags", "--no-recurse-submodules", "--depth=1",
+                dependency.git_url, revision,
+            ], check=False, capture_output=True, text=True, env=environment, timeout=300)
+            if fetch.returncode:
+                raise fail("NVP-E-GIT", f"cannot fetch pinned git revision: {fetch.stderr.strip()}")
+        resolved = subprocess.run(
+            [git, "--git-dir", str(repo), "rev-parse", f"{revision}^{{commit}}"],
+            check=False, capture_output=True, text=True, env=environment, timeout=30)
+        if resolved.returncode or resolved.stdout.strip() != revision:
+            raise fail("NVP-E-GIT", f"git revision is not the requested commit: {revision}")
+        cache_root = project_root / ".nvp" / "cache" / "sha256"
+        cache_root.mkdir(parents=True, exist_ok=True)
+        stage_parent = Path(tempfile.mkdtemp(prefix="nvp-git-archive-", dir=cache_root))
+        archive = stage_parent / "source.tar"
+        try:
+            error_path = stage_parent / "archive.stderr"
+            command = [git, "--git-dir", str(repo), "archive", "--format=tar", revision]
+            with archive.open("wb") as output, error_path.open("wb") as error_output:
+                process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=error_output,
+                                           env=environment)
+                assert process.stdout is not None
+                total = 0
+                archive_deadline = time.monotonic() + 300
+                while True:
+                    if time.monotonic() >= archive_deadline:
+                        process.kill()
+                        process.wait()
+                        raise fail("NVP-E-GIT", "git archive timed out")
+                    chunk = process.stdout.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_ARCHIVE_BYTES:
+                        process.kill()
+                        process.wait()
+                        raise fail("NVP-E-ARCHIVE", "git source archive exceeds size limit")
+                    output.write(chunk)
+                process.stdout.close()
+                return_code = process.wait(timeout=300)
+            if return_code:
+                message = error_path.read_text(encoding="utf-8", errors="replace").strip()
+                raise fail("NVP-E-GIT", f"cannot archive git revision: {message}")
+            if archive.stat().st_size > MAX_ARCHIVE_BYTES:
+                raise fail("NVP-E-ARCHIVE", "git source archive exceeds size limit")
+            digest = sha256_file(archive)
+            cached = project_root / ".nvp" / "cache" / "sha256" / digest[:2] / digest
+            ensure_no_symlink_components(project_root, cached)
+            with cache_lock(cached):
+                valid = False
+                if ((cached / "nvp.toml").is_file()
+                        and (cached / ".nvp-archive-sha256").is_file()
+                        and (cached / ".nvp-source-sha256").is_file()):
+                    try:
+                        cached_package = load_package(cached, dependency.kind)
+                        valid = ((cached / ".nvp-archive-sha256").read_text(encoding="ascii").strip() == digest
+                                 and (cached / ".nvp-source-sha256").read_text(encoding="ascii").strip()
+                                 == cached_package.source_digest
+                                 and cached_package.name == dependency.name)
+                    except (OSError, UnicodeError, NvpError):
+                        valid = False
+                if not valid:
+                    shutil.rmtree(cached, ignore_errors=True)
+                    cached.parent.mkdir(parents=True, exist_ok=True)
+                    stage = stage_parent / "package"
+                    extract_archive(archive, stage)
+                    package = load_package(stage, dependency.kind)
+                    if package.name != dependency.name:
+                        raise fail("NVP-E-INTEGRITY", f"git source contains package '{package.name}', expected '{dependency.name}'")
+                    if dependency.version and not satisfies(package.version, dependency.version):
+                        raise fail("NVP-E-RESOLVE", f"git package version {package.version} does not satisfy {dependency.version}")
+                    source_digest = package.source_digest
+                    (stage / ".nvp-archive-sha256").write_text(digest + "\n", encoding="ascii")
+                    (stage / ".nvp-source-sha256").write_text(source_digest + "\n", encoding="ascii")
+                    stage.replace(cached)
+                package = load_package(cached, dependency.kind)
+                if package.name != dependency.name:
+                    raise fail("NVP-E-INTEGRITY", "cached git package identity mismatch")
+                return cached, digest, revision
+        finally:
+            shutil.rmtree(stage_parent, ignore_errors=True)
+
+
 class Resolver:
     def __init__(self, root: Path, target: str, abi: str, offline: bool = False,
-                 locked: bool = False):
+                 locked: bool = False, allow_network: bool = False):
         self.root = canonical(root)
         self.target = target
         self.abi = abi
         self.offline = offline
         self.locked = locked
+        self.allow_network = allow_network
         self.locked_packages: dict[str, dict[str, Any]] = {}
         self.packages: dict[str, Package] = {}
         self.visiting: list[str] = []
@@ -732,12 +919,18 @@ class Resolver:
         self.visiting.append(package.identity)
         for dep in package.dependencies:
             registry_digest = None
+            git_revision = None
             if dep.path is None:
-                if dep.source != "registry":
+                locked_entry = self.locked_packages.get(dep.name) if self.locked else None
+                if dep.source == "registry":
+                    child_root, registry_digest = resolve_registry(
+                        self.root, dep, self.target, self.abi, self.offline, locked_entry)
+                elif dep.source == "git":
+                    child_root, registry_digest, git_revision = resolve_git(
+                        self.root, dep, self.target, self.abi, self.offline,
+                        self.allow_network, locked_entry)
+                else:
                     raise fail("NVP-E-FETCH", f"source for {dep.name} is not implemented")
-                child_root, registry_digest = resolve_registry(
-                    self.root, dep, self.target, self.abi, self.offline,
-                    self.locked_packages.get(dep.name) if self.locked else None)
             else:
                 child_root = dep.path
             # A package may refer to a sibling package in a workspace directory,
@@ -753,8 +946,11 @@ class Resolver:
                 raise fail("NVP-E-RESOLVE", f"{child.identity} target/ABI does not match selected target/ABI")
             child.source_type = dep.source
             child.archive_sha256 = registry_digest
+            child.git_revision = git_revision
             if dep.source == "registry":
                 child.source_reference = f"registry:{dep.registry or 'default'}"
+            elif dep.source == "git":
+                child.source_reference = f"git:{dep.git_url}#{git_revision}"
             else:
                 child.source_reference = "path:" + Path(
                     os.path.relpath(child.root, package.root)).as_posix()
@@ -763,7 +959,10 @@ class Resolver:
                 if (not locked_entry or locked_entry.get("source") != child.source_reference
                         or locked_entry.get("source_type") != child.source_type
                         or (child.source_type == "registry"
-                            and locked_entry.get("archive_sha256") != registry_digest)):
+                            and locked_entry.get("archive_sha256") != registry_digest)
+                        or (child.source_type == "git"
+                            and (locked_entry.get("archive_sha256") != registry_digest
+                                 or locked_entry.get("git_revision") != git_revision))):
                     raise fail("NVP-E-LOCK", f"source drift for {child.identity}")
             if dep.version and not satisfies(child.version, dep.version):
                 raise fail("NVP-E-RESOLVE",
@@ -823,6 +1022,8 @@ def lock_text(graph: ResolvedGraph, target: str, abi: str) -> str:
             f"source_type = {toml_quote(package.source_type)}",
             *( [f"archive_sha256 = {toml_quote(package.archive_sha256)}"]
                if package.archive_sha256 else [] ),
+            *( [f"git_revision = {toml_quote(package.git_revision)}"]
+               if package.git_revision else [] ),
             f"manifest_sha256 = {toml_quote(package.manifest_digest)}",
             f"source_sha256 = {toml_quote(package.resolved_source_digest or package.source_digest)}",
             "",
@@ -856,6 +1057,7 @@ def write_atomic(path: Path, content: str) -> None:
 def write_plan(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
                manifest_digest: str, lock_digest: str) -> Path:
     output = build_root / target / "nvp-build.json"
+    ensure_no_symlink_components(graph.root.root, output)
     payload = {
         "schema": 1,
         "target": target,
@@ -891,6 +1093,7 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
                   nvc: str, entrypoint: bool, backend: str | None,
                   backend_bridge: Path, passes: list[str]) -> None:
     target_root = build_root / target
+    ensure_no_symlink_components(graph.root.root, target_root)
     target_root.mkdir(parents=True, exist_ok=True)
     plan = json.loads((target_root / "nvp-build.json").read_text(encoding="utf-8"))
     plan["toolchain"]["nvc"] = _tool_metadata(nvc)
@@ -918,6 +1121,7 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
             "manifest_sha256": package.manifest_digest,
         "source_type": package.source_type,
         "archive_sha256": package.archive_sha256,
+        "git_revision": package.git_revision,
             "dependency_export_sha256": dependency_digest,
             "compiler": plan["toolchain"]["nvc"],
             "backend": plan["toolchain"]["backend"] if backend else None,
@@ -932,6 +1136,7 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
         cache_key = hashlib.sha256(json.dumps(cache_inputs, sort_keys=True,
             separators=(",", ":")).encode()).hexdigest()
         cache_entry = build_root.parent / "cache" / "artifacts" / cache_key
+        ensure_no_symlink_components(graph.root.root, cache_entry)
         if _restore_artifact_cache(cache_entry, cache_inputs, output, manifest, backend_output):
             _verify_package_snapshot(package)
             _verify_tool_snapshot(nvc, plan["toolchain"]["nvc"])
@@ -984,6 +1189,7 @@ def compile_native_graph(graph: ResolvedGraph, build_root: Path, target: str, ab
                          cc: str | None, cxx: str | None,
                          plan_path: Path) -> None:
     target_root = build_root / target
+    ensure_no_symlink_components(graph.root.root, target_root)
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     native_packages = [package for package in graph.build_order() if package.kind == "native"]
     plan["toolchain"]["native"] = {}
@@ -1033,6 +1239,7 @@ def compile_native_graph(graph: ResolvedGraph, build_root: Path, target: str, ab
             key = hashlib.sha256(json.dumps(object_inputs, sort_keys=True,
                                             separators=(",", ":")).encode()).hexdigest()
             cache_entry = build_root.parent / "cache" / "artifacts" / f"native-{key}"
+            ensure_no_symlink_components(graph.root.root, cache_entry)
             object_name = f"{package.name}_{index}_{source.stem}.o"
             output = target_root / object_name
             if _restore_native_cache(cache_entry, object_inputs, output):
@@ -1292,7 +1499,8 @@ def resolve_from_args(args: argparse.Namespace) -> tuple[ResolvedGraph, Path]:
     root = canonical(Path(args.manifest).parent if args.manifest else Path.cwd())
     graph = Resolver(root, args.target, args.abi,
                      args.offline or getattr(args, "frozen", False),
-                     getattr(args, "locked", False) or getattr(args, "frozen", False)).resolve()
+                     getattr(args, "locked", False) or getattr(args, "frozen", False),
+                     getattr(args, "allow_network", False)).resolve()
     return graph, root
 
 
@@ -1336,10 +1544,22 @@ def mutate_dependencies(args: argparse.Namespace, remove: bool = False) -> int:
     else:
         if not NAME_RE.fullmatch(args.name):
             raise fail("NVP-E-IDENTITY", f"invalid dependency name '{args.name}'")
+        if args.path and args.git:
+            raise fail("NVP-E-MANIFEST", "--path and --git are mutually exclusive")
         if args.path:
             if args.version or args.registry:
                 raise fail("NVP-E-MANIFEST", "--path cannot be combined with --version or --registry")
             dependencies[args.name] = {"path": args.path, "kind": args.kind}
+        elif args.git:
+            if args.registry or not args.rev or not re.fullmatch(
+                    r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args.rev):
+                raise fail("NVP-E-MANIFEST", "--git requires a full --rev and cannot use --registry")
+            declaration = {"git": args.git, "rev": args.rev, "kind": args.kind}
+            if args.version:
+                declaration["version"] = args.version
+            dependencies[args.name] = declaration
+        elif args.rev:
+            raise fail("NVP-E-MANIFEST", "--rev requires --git")
         else:
             dependencies[args.name] = {"version": args.version or "*",
                                        "registry": args.registry or "default",
@@ -1347,7 +1567,8 @@ def mutate_dependencies(args: argparse.Namespace, remove: bool = False) -> int:
     old_lock = (root / "nvp.lock").read_bytes() if (root / "nvp.lock").exists() else None
     try:
         write_atomic(manifest, serialize_toml(raw))
-        graph = Resolver(root, args.target, args.abi, args.offline).resolve()
+        graph = Resolver(root, args.target, args.abi, args.offline,
+                         allow_network=args.allow_network).resolve()
         write_atomic(root / "nvp.lock", lock_text(graph, args.target, args.abi))
     except Exception:
         write_atomic(manifest, old_manifest)
@@ -1427,10 +1648,12 @@ def command_tree(args: argparse.Namespace) -> int:
 def command_clean(args: argparse.Namespace) -> int:
     root = canonical(Path(args.manifest).parent if args.manifest else Path.cwd())
     build_root = root / ".nvp" / "build"
+    ensure_no_symlink_components(root, build_root)
     if build_root.exists():
         shutil.rmtree(build_root)
     if args.cache:
         cache_root = root / ".nvp" / "cache"
+        ensure_no_symlink_components(root, cache_root)
         if cache_root.exists():
             shutil.rmtree(cache_root)
     return 0
@@ -1442,6 +1665,8 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("--target", default=SUPPORTED_TARGET)
     common.add_argument("--abi", default=SUPPORTED_ABI)
     common.add_argument("--offline", action="store_true")
+    common.add_argument("--allow-network", action="store_true",
+                        help="allow pinned HTTPS git fetches")
     command = argparse.ArgumentParser(prog="nvp")
     sub = command.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init")
@@ -1465,6 +1690,8 @@ def parser() -> argparse.ArgumentParser:
     add.add_argument("--version")
     add.add_argument("--registry")
     add.add_argument("--path")
+    add.add_argument("--git")
+    add.add_argument("--rev")
     add.add_argument("--kind", choices=("nova", "native"), default="nova")
     add.set_defaults(function=mutate_dependencies)
     remove = sub.add_parser("remove", parents=[common])
