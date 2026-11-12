@@ -168,6 +168,26 @@ class NvpTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("unsafe archive path", result.stderr)
 
+    def test_add_remove_are_transactional_and_fetch_does_not_compile(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root / "dep", "dep", "1.0.0")
+            app = root / "app"
+            self.make_package(app, "app")
+            original = (app / "nvp.toml").read_bytes()
+            failed = run_nvp("add", "missing", "--path", "../missing",
+                             "--manifest", str(app / "nvp.toml"))
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual((app / "nvp.toml").read_bytes(), original)
+            added = run_nvp("add", "dep", "--path", "../dep",
+                            "--manifest", str(app / "nvp.toml"))
+            self.assertEqual(added.returncode, 0, added.stderr)
+            fetched = run_nvp("fetch", "--manifest", str(app / "nvp.toml"))
+            self.assertEqual(fetched.returncode, 0, fetched.stderr)
+            self.assertIn('"compiled": false', fetched.stdout)
+            removed = run_nvp("remove", "dep", "--manifest", str(app / "nvp.toml"))
+            self.assertEqual(removed.returncode, 0, removed.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

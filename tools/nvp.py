@@ -105,6 +105,34 @@ def toml_quote(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _toml_value(value: Any) -> str:
+    if isinstance(value, str):
+        return toml_quote(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    raise fail("NVP-E-MANIFEST", f"cannot serialize TOML value {type(value).__name__}")
+
+
+def serialize_toml(data: dict[str, Any]) -> str:
+    lines: list[str] = []
+    def table(values: dict[str, Any], prefix: tuple[str, ...] = ()) -> None:
+        scalars = [(key, value) for key, value in sorted(values.items()) if not isinstance(value, dict)]
+        children = [(key, value) for key, value in sorted(values.items()) if isinstance(value, dict)]
+        if prefix:
+            if lines:
+                lines.append("")
+            lines.append("[" + ".".join(prefix) + "]")
+        lines.extend(f"{key} = {_toml_value(value)}" for key, value in scalars)
+        for key, value in children:
+            table(value, prefix + (key,))
+    table(data)
+    return "\n".join(lines) + "\n"
+
+
 @dataclass(frozen=True)
 class Dependency:
     name: str
@@ -558,6 +586,62 @@ def command_resolve(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_fetch(args: argparse.Namespace) -> int:
+    graph, root = resolve_from_args(args)
+    lock_path = root / "nvp.lock"
+    current = lock_text(graph, args.target, args.abi)
+    if args.locked or args.frozen:
+        if not lock_path.is_file() or lock_path.read_text(encoding="utf-8") != current:
+            raise fail("NVP-E-LOCK", "fetch requires an exact matching nvp.lock")
+    print(json.dumps({"fetched": [f"{p.name}@{p.version}" for p in graph.ordered()],
+                      "compiled": False, "linked": False}, indent=2))
+    return 0
+
+
+def mutate_dependencies(args: argparse.Namespace, remove: bool = False) -> int:
+    root = canonical(Path(args.manifest).parent if args.manifest else Path.cwd())
+    manifest = root / "nvp.toml"
+    raw, _ = _read_manifest(manifest)
+    dependencies = raw.setdefault("dependencies", {})
+    if not isinstance(dependencies, dict):
+        raise fail("NVP-E-MANIFEST", "[dependencies] must be a table")
+    old_manifest = manifest.read_text(encoding="utf-8")
+    if remove:
+        if args.name not in dependencies:
+            raise fail("NVP-E-DEPENDENCY", f"dependency '{args.name}' is not declared")
+        del dependencies[args.name]
+    else:
+        if not NAME_RE.fullmatch(args.name):
+            raise fail("NVP-E-IDENTITY", f"invalid dependency name '{args.name}'")
+        if args.path:
+            dependencies[args.name] = {"path": args.path, "kind": args.kind}
+        else:
+            dependencies[args.name] = {"version": args.version or "*",
+                                       "registry": args.registry or "default",
+                                       "kind": args.kind}
+    old_lock = (root / "nvp.lock").read_bytes() if (root / "nvp.lock").exists() else None
+    try:
+        write_atomic(manifest, serialize_toml(raw))
+        graph = Resolver(root, args.target, args.abi, args.offline).resolve()
+        write_atomic(root / "nvp.lock", lock_text(graph, args.target, args.abi))
+    except Exception:
+        write_atomic(manifest, old_manifest)
+        if old_lock is None:
+            (root / "nvp.lock").unlink(missing_ok=True)
+        else:
+            write_atomic(root / "nvp.lock", old_lock.decode("utf-8"))
+        raise
+    print(f"updated {manifest} and nvp.lock")
+    return 0
+
+
+def command_update(args: argparse.Namespace) -> int:
+    graph, root = resolve_from_args(args)
+    write_atomic(root / "nvp.lock", lock_text(graph, args.target, args.abi))
+    print(root / "nvp.lock")
+    return 0
+
+
 def command_build(args: argparse.Namespace) -> int:
     graph, root = resolve_from_args(args)
     lock_path = root / "nvp.lock"
@@ -626,6 +710,22 @@ def parser() -> argparse.ArgumentParser:
                            ("tree", command_tree)):
         item = sub.add_parser(name, parents=[common])
         item.set_defaults(function=function)
+    fetch = sub.add_parser("fetch", parents=[common])
+    fetch.add_argument("--locked", action="store_true")
+    fetch.add_argument("--frozen", action="store_true")
+    fetch.set_defaults(function=command_fetch)
+    add = sub.add_parser("add", parents=[common])
+    add.add_argument("name")
+    add.add_argument("--version")
+    add.add_argument("--registry")
+    add.add_argument("--path")
+    add.add_argument("--kind", choices=("nova", "native"), default="nova")
+    add.set_defaults(function=mutate_dependencies)
+    remove = sub.add_parser("remove", parents=[common])
+    remove.add_argument("name")
+    remove.set_defaults(function=lambda args: mutate_dependencies(args, remove=True))
+    update = sub.add_parser("update", parents=[common])
+    update.set_defaults(function=command_update)
     build = sub.add_parser("build", parents=[common])
     build.add_argument("--locked", action="store_true")
     build.add_argument("--frozen", action="store_true")
