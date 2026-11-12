@@ -217,6 +217,9 @@ class NvpTest(unittest.TestCase):
             root = Path(temporary)
             project = root / "project"
             self.make_package(project, "app")
+            self.make_package(root / "dep", "dep")
+            with (project / "nvp.toml").open("a", encoding="utf-8") as manifest:
+                manifest.write('\n[dependencies]\ndep = { path = "../dep" }\n')
             counter = root / "calls"
             nvc = root / "fake-nvc"
             nvc.write_text(
@@ -227,7 +230,10 @@ class NvpTest(unittest.TestCase):
                 "man=pathlib.Path(args[args.index('--manifest')+1])\n"
                 f"counter=pathlib.Path({str(counter)!r})\n"
                 "counter.write_text(str(int(counter.read_text())+1) if counter.exists() else '1')\n"
-                "out.write_text('IR\\n'); man.write_text('{\\\"exports\\\":[]}\\n')\n",
+                "import hashlib\n"
+                "sources=[pathlib.Path(x) for x in args if x.endswith('.nova')]\n"
+                "source_hash=hashlib.sha256(b''.join(p.read_bytes() for p in sources)).hexdigest()\n"
+                "out.write_text('IR\\n'); man.write_text('{\\\"exports\\\":\\\"'+source_hash+'\\\"}\\n')\n",
                 encoding="utf-8",
             )
             nvc.chmod(0o755)
@@ -235,25 +241,25 @@ class NvpTest(unittest.TestCase):
             self.assertEqual(first.returncode, 4, first.stderr)
             report_path = project / ".nvp/build/x86_64-unknown-linux-gnu/nvp-build.json"
             first_report = json.loads(report_path.read_text(encoding="utf-8"))
-            self.assertEqual(first_report["cache_misses"], ["app"])
+            self.assertEqual(first_report["cache_misses"], ["dep", "app"])
             second = run_nvp("build", "--nvc", str(nvc), "--manifest", str(project / "nvp.toml"))
             self.assertEqual(second.returncode, 4, second.stderr)
             second_report = json.loads(report_path.read_text(encoding="utf-8"))
-            self.assertEqual(second_report["cache_hits"], ["app"])
-            self.assertEqual(counter.read_text(), "1")
+            self.assertEqual(second_report["cache_hits"], ["dep", "app"])
+            self.assertEqual(counter.read_text(), "2")
             cached_ir = next((project / ".nvp/cache/artifacts").glob("*/output.ll"))
             cached_ir.write_text("corrupt\n", encoding="utf-8")
             damaged = run_nvp("build", "--nvc", str(nvc), "--manifest", str(project / "nvp.toml"))
             self.assertEqual(damaged.returncode, 4, damaged.stderr)
             damaged_report = json.loads(report_path.read_text(encoding="utf-8"))
-            self.assertEqual(damaged_report["cache_misses"], ["app"])
-            self.assertEqual(counter.read_text(), "2")
-            (project / "src/main.nova").write_text("function main() -> int { return 1; }\n", encoding="utf-8")
+            self.assertEqual(len(damaged_report["cache_misses"]), 1)
+            self.assertEqual(counter.read_text(), "3")
+            (root / "dep/src/main.nova").write_text("function main() -> int { return 1; }\n", encoding="utf-8")
             third = run_nvp("build", "--nvc", str(nvc), "--manifest", str(project / "nvp.toml"))
             self.assertEqual(third.returncode, 4, third.stderr)
             third_report = json.loads(report_path.read_text(encoding="utf-8"))
-            self.assertEqual(third_report["cache_misses"], ["app"])
-            self.assertEqual(counter.read_text(), "3")
+            self.assertEqual(third_report["cache_misses"], ["dep", "app"])
+            self.assertEqual(counter.read_text(), "5")
 
 
 if __name__ == "__main__":
