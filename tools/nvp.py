@@ -497,13 +497,30 @@ def extract_archive(archive: Path, destination: Path) -> None:
 
 
 def resolve_registry(project_root: Path, dependency: Dependency, target: str,
-                     abi: str, offline: bool) -> tuple[Path, str]:
+                     abi: str, offline: bool,
+                     locked_entry: dict[str, Any] | None = None) -> tuple[Path, str]:
     data, _ = _read_manifest(project_root / "nvp.toml")
     registries = data.get("registries", {})
     registry_name = dependency.registry or "default"
     config = registries.get(registry_name) if isinstance(registries, dict) else None
     if not isinstance(config, dict) or not isinstance(config.get("index"), str):
         raise fail("NVP-E-REGISTRY", f"registry '{registry_name}' needs a local index path")
+    if locked_entry and locked_entry.get("source_type") == "registry":
+        locked_digest = locked_entry.get("archive_sha256")
+        locked_version = locked_entry.get("version")
+        if (isinstance(locked_digest, str) and re.fullmatch(r"[0-9a-f]{64}", locked_digest)
+                and isinstance(locked_version, str)):
+            locked_cache = project_root / ".nvp" / "cache" / "sha256" / locked_digest[:2] / locked_digest
+            marker = locked_cache / ".nvp-archive-sha256"
+            source_marker = locked_cache / ".nvp-source-sha256"
+            if marker.is_file() and source_marker.is_file() and (locked_cache / "nvp.toml").is_file():
+                package = load_package(locked_cache, dependency.kind)
+                if (marker.read_text(encoding="ascii").strip() == locked_digest
+                        and source_marker.read_text(encoding="ascii").strip() == package.source_digest
+                        and package.name == dependency.name and package.version == locked_version):
+                    return locked_cache, locked_digest
+            if offline:
+                raise fail("NVP-E-FETCH", f"frozen cache missing or corrupt for {dependency.name}@{locked_version}")
     index_path = canonical(project_root / config["index"])
     if not under(index_path, project_root.parent) or not index_path.is_file():
         raise fail("NVP-E-REGISTRY", f"local registry index not found or outside workspace root: {index_path}")
@@ -539,6 +556,9 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
         if candidate.get("target", target) != target or candidate.get("abi", abi) != abi:
             continue
         if candidate.get("kind", dependency.kind) != dependency.kind:
+            continue
+        if locked_entry and (version != locked_entry.get("version")
+                             or digest != locked_entry.get("archive_sha256")):
             continue
         if dependency.version and not satisfies(version, dependency.version):
             continue
@@ -581,11 +601,14 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
 
 
 class Resolver:
-    def __init__(self, root: Path, target: str, abi: str, offline: bool = False):
+    def __init__(self, root: Path, target: str, abi: str, offline: bool = False,
+                 locked: bool = False):
         self.root = canonical(root)
         self.target = target
         self.abi = abi
         self.offline = offline
+        self.locked = locked
+        self.locked_packages: dict[str, dict[str, Any]] = {}
         self.packages: dict[str, Package] = {}
         self.visiting: list[str] = []
         self.source_roots: dict[tuple[str, str], Path] = {}
@@ -596,6 +619,28 @@ class Resolver:
         if self.abi != SUPPORTED_ABI:
             raise fail("NVP-E-RESOLVE", f"unsupported ABI profile '{self.abi}'")
         root = load_package(self.root)
+        if self.locked:
+            lock_path = self.root / "nvp.lock"
+            if not lock_path.is_file():
+                raise fail("NVP-E-LOCK", f"lock file not found: {lock_path}")
+            try:
+                lock_data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+                raise fail("NVP-E-LOCK", f"cannot read lock file: {error}") from error
+            if (lock_data.get("lock_format") != 1 or lock_data.get("target") != self.target
+                    or lock_data.get("abi") != self.abi or not isinstance(lock_data.get("package"), list)):
+                raise fail("NVP-E-LOCK", "lock format, target, ABI, or package table is invalid")
+            for item in lock_data["package"]:
+                if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                    raise fail("NVP-E-LOCK", "lock contains invalid package entry")
+                if item["name"] in self.locked_packages:
+                    raise fail("NVP-E-LOCK", f"duplicate package in lock: {item['name']}")
+                self.locked_packages[item["name"]] = item
+            root_entry = self.locked_packages.get(root.name)
+            if (not root_entry or root_entry.get("version") != root.version
+                    or root_entry.get("manifest_sha256") != root.manifest_digest
+                    or root_entry.get("source") != "workspace:."):
+                raise fail("NVP-E-LOCK", "root package does not match nvp.lock")
         root.source_type = "workspace"
         root.source_reference = "workspace:."
         if root.build_target not in (None, self.target) or root.build_abi not in (None, self.abi):
@@ -622,7 +667,8 @@ class Resolver:
                 if dep.source != "registry":
                     raise fail("NVP-E-FETCH", f"source for {dep.name} is not implemented")
                 child_root, registry_digest = resolve_registry(
-                    self.root, dep, self.target, self.abi, self.offline)
+                    self.root, dep, self.target, self.abi, self.offline,
+                    self.locked_packages.get(dep.name) if self.locked else None)
             else:
                 child_root = dep.path
             # A package may refer to a sibling package in a workspace directory,
@@ -640,10 +686,24 @@ class Resolver:
             else:
                 child.source_reference = "path:" + Path(
                     os.path.relpath(child.root, package.root)).as_posix()
+            if self.locked:
+                locked_entry = self.locked_packages.get(child.name)
+                if (not locked_entry or locked_entry.get("source") != child.source_reference
+                        or locked_entry.get("source_type") != child.source_type
+                        or (child.source_type == "registry"
+                            and locked_entry.get("archive_sha256") != registry_digest)):
+                    raise fail("NVP-E-LOCK", f"source drift for {child.identity}")
             if dep.version and not satisfies(child.version, dep.version):
                 raise fail("NVP-E-RESOLVE",
                            f"{package.identity} requires {dep.name} {dep.version}, "
                            f"found {child.version}")
+            if self.locked:
+                locked_entry = self.locked_packages.get(child.name)
+                if not locked_entry or locked_entry.get("version") != child.version:
+                    raise fail("NVP-E-LOCK", f"{child.identity} is not selected by nvp.lock")
+                if (locked_entry.get("manifest_sha256") != child.manifest_digest
+                        or locked_entry.get("source_sha256") != child.source_digest):
+                    raise fail("NVP-E-LOCK", f"locked content changed for {child.identity}")
             self.source_roots[(child.name, child.version)] = child.root
             self._visit(child)
         self.visiting.pop()
@@ -698,10 +758,25 @@ def lock_text(graph: ResolvedGraph, target: str, abi: str) -> str:
 
 def write_atomic(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        stream.write(content)
-    temporary.replace(path)
+    previous_mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
+                                         delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.chmod(previous_mode)
+        temporary.replace(path)
+        directory_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if temporary and temporary.exists():
+            temporary.unlink(missing_ok=True)
 
 
 def write_plan(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
@@ -907,7 +982,9 @@ def command_init(args: argparse.Namespace) -> int:
 
 def resolve_from_args(args: argparse.Namespace) -> tuple[ResolvedGraph, Path]:
     root = canonical(Path(args.manifest).parent if args.manifest else Path.cwd())
-    graph = Resolver(root, args.target, args.abi, args.offline).resolve()
+    graph = Resolver(root, args.target, args.abi,
+                     args.offline or getattr(args, "frozen", False),
+                     getattr(args, "locked", False) or getattr(args, "frozen", False)).resolve()
     return graph, root
 
 
@@ -915,11 +992,10 @@ def command_resolve(args: argparse.Namespace) -> int:
     graph, root = resolve_from_args(args)
     lock = lock_text(graph, args.target, args.abi)
     lock_path = root / "nvp.lock"
-    if getattr(args, "locked", False) and not lock_path.is_file():
-        raise fail("NVP-E-LOCK", f"lock file not found: {lock_path}")
-    if getattr(args, "frozen", False) and lock_path.is_file() and lock_path.read_text(encoding="utf-8") != lock:
-        raise fail("NVP-E-LOCK", "lock file does not match the resolved graph")
-    if not getattr(args, "locked", False) and not getattr(args, "frozen", False):
+    if args.locked or args.frozen:
+        if not lock_path.is_file() or lock_path.read_text(encoding="utf-8") != lock:
+            raise fail("NVP-E-LOCK", "locked resolve requires an exact matching nvp.lock")
+    else:
         write_atomic(lock_path, lock)
     print(json.dumps({"packages": manifest_line(graph), "lockfile": str(lock_path)}, indent=2))
     return 0
@@ -953,6 +1029,8 @@ def mutate_dependencies(args: argparse.Namespace, remove: bool = False) -> int:
         if not NAME_RE.fullmatch(args.name):
             raise fail("NVP-E-IDENTITY", f"invalid dependency name '{args.name}'")
         if args.path:
+            if args.version or args.registry:
+                raise fail("NVP-E-MANIFEST", "--path cannot be combined with --version or --registry")
             dependencies[args.name] = {"path": args.path, "kind": args.kind}
         else:
             dependencies[args.name] = {"version": args.version or "*",
@@ -1033,6 +1111,10 @@ def command_clean(args: argparse.Namespace) -> int:
     build_root = root / ".nvp" / "build"
     if build_root.exists():
         shutil.rmtree(build_root)
+    if args.cache:
+        cache_root = root / ".nvp" / "cache"
+        if cache_root.exists():
+            shutil.rmtree(cache_root)
     return 0
 
 
@@ -1052,6 +1134,9 @@ def parser() -> argparse.ArgumentParser:
     for name, function in (("resolve", command_resolve), ("list", command_list),
                            ("tree", command_tree)):
         item = sub.add_parser(name, parents=[common])
+        if name == "resolve":
+            item.add_argument("--locked", action="store_true")
+            item.add_argument("--frozen", action="store_true")
         item.set_defaults(function=function)
     fetch = sub.add_parser("fetch", parents=[common])
     fetch.add_argument("--locked", action="store_true")
@@ -1081,6 +1166,8 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument("--allow-dev-link", action="store_true")
     build.set_defaults(function=command_build)
     clean = sub.add_parser("clean", parents=[common])
+    clean.add_argument("--cache", action="store_true",
+                       help="also remove verified source and artifact caches")
     clean.set_defaults(function=command_clean)
     return command
 

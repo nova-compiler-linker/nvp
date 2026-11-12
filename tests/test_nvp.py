@@ -193,6 +193,26 @@ class NvpTest(unittest.TestCase):
             offline = run_nvp("resolve", "--offline", "--manifest", str(app / "nvp.toml"))
             self.assertEqual(offline.returncode, 0, offline.stderr)
 
+    def test_frozen_resolve_uses_locked_cached_registry_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            registry = self.make_registry(root)
+            app = root / "app"
+            self.make_package(app, "app")
+            manifest = app / "nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                '\n[registries.default]\nindex = "../registry/index.json"\n'
+                '\n[dependencies]\ndep = { version = "^1.0.0", registry = "default" }\n',
+                encoding="utf-8")
+            initial = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertEqual(initial.returncode, 0, initial.stderr)
+            locked_text = (app / "nvp.lock").read_text(encoding="utf-8")
+            (registry / "index.json").write_text(
+                json.dumps({"format": 1, "packages": {"dep": []}}), encoding="utf-8")
+            frozen = run_nvp("resolve", "--frozen", "--manifest", str(manifest))
+            self.assertEqual(frozen.returncode, 0, frozen.stderr)
+            self.assertEqual((app / "nvp.lock").read_text(encoding="utf-8"), locked_text)
+
     def test_registry_rejects_archive_traversal(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
