@@ -410,6 +410,26 @@ dependencies = []
 
 ## 10. 获取、校验和缓存
 
+### 10.0 当前本地 registry index 格式
+
+首版只读取清单显式配置的本地 JSON index，不实现 HTTP、认证、签名或 Git。
+配置方式为 `[registries.default]` 下的 `index = "registry/index.json"`；路径
+必须位于项目 workspace 根目录内。文件使用 UTF-8、`format: 1`，包候选按版本
+列出，例如：
+
+```json
+{"format":1,"packages":{"math_tools":[{"version":"1.2.0",
+ "archive":"archives/math_tools-1.2.0.tar.gz","sha256":"<64位小写SHA-256>",
+ "target":"x86_64-unknown-linux-gnu","abi":"nova-runtime-v1","kind":"nova"}]}}
+```
+
+归档必须是 tar 格式且恰含一个 `nvp.toml`。解析器在满足版本、kind、target、ABI
+的候选中选择最高版本。`nvp.lock` 固定所选版本、来源类型、归档摘要及解包源树
+摘要。index 只允许本地路径；远程网络获取仍未实现。
+
+缓存对象放在 `.nvp/cache/`，摘要命名；读取前核验归档摘要和缓存源树摘要。并发
+写入使用独占锁文件，内容先写入同目录暂存项后原子改名。
+
 ### 10.1 内容寻址缓存
 
 缓存键使用：

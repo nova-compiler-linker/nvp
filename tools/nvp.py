@@ -157,13 +157,15 @@ class Package:
     interface: Path | None = None
     native_compiler: str | None = None
     native_standard: str | None = None
+    source_type: str = "path"
+    archive_sha256: str | None = None
 
     @property
     def source_digest(self) -> str:
         digest = hashlib.sha256()
         for path in sorted(self.root.rglob("*")):
             if (not path.is_file() or ".nvp" in path.parts or "build" in path.parts
-                    or path.name == "nvp.lock"):
+                    or path.name in ("nvp.lock", ".nvp-archive-sha256", ".nvp-source-sha256")):
                 continue
             digest.update(path.relative_to(self.root).as_posix().encode())
             digest.update(path.read_bytes())
@@ -380,7 +382,7 @@ def extract_archive(archive: Path, destination: Path) -> None:
 
 
 def resolve_registry(project_root: Path, dependency: Dependency, target: str,
-                     abi: str, offline: bool) -> Path:
+                     abi: str, offline: bool) -> tuple[Path, str]:
     data, _ = _read_manifest(project_root / "nvp.toml")
     registries = data.get("registries", {})
     registry_name = dependency.registry or "default"
@@ -424,9 +426,12 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
     cached = cache_root / selected["sha256"]
     with cache_lock(cached):
         marker = cached / ".nvp-archive-sha256"
-        if cached.is_dir() and (cached / "nvp.toml").is_file() and marker.is_file():
+        source_marker = cached / ".nvp-source-sha256"
+        if cached.is_dir() and (cached / "nvp.toml").is_file() and marker.is_file() and source_marker.is_file():
             if marker.read_text(encoding="ascii").strip() == selected["sha256"]:
-                return cached
+                cached_package = load_package(cached, dependency.kind)
+                if source_marker.read_text(encoding="ascii").strip() == cached_package.source_digest:
+                    return cached, selected["sha256"]
             shutil.rmtree(cached)
         if offline:
             raise fail("NVP-E-FETCH", f"offline cache missing {dependency.name}@{selected['version']} sha256:{selected['sha256']}")
@@ -442,11 +447,13 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
             package = load_package(stage, dependency.kind)
             if package.name != dependency.name or package.version != selected["version"]:
                 raise fail("NVP-E-INTEGRITY", "archive package identity does not match registry index")
+            source_digest = package.source_digest
             (stage / ".nvp-archive-sha256").write_text(selected["sha256"] + "\n", encoding="ascii")
+            (stage / ".nvp-source-sha256").write_text(source_digest + "\n", encoding="ascii")
             stage.replace(cached)
         finally:
             shutil.rmtree(stage.parent, ignore_errors=True)
-    return cached
+    return cached, selected["sha256"]
 
 
 class Resolver:
@@ -482,10 +489,12 @@ class Resolver:
         self.packages[package.name] = package
         self.visiting.append(package.identity)
         for dep in package.dependencies:
+            registry_digest = None
             if dep.path is None:
                 if dep.source != "registry":
                     raise fail("NVP-E-FETCH", f"source for {dep.name} is not implemented")
-                child_root = resolve_registry(self.root, dep, self.target, self.abi, self.offline)
+                child_root, registry_digest = resolve_registry(
+                    self.root, dep, self.target, self.abi, self.offline)
             else:
                 child_root = dep.path
             # A package may refer to a sibling package in a workspace directory,
@@ -494,6 +503,8 @@ class Resolver:
                 raise fail("NVP-E-SOURCE",
                            f"path dependency {dep.name} escapes the project root: {dep.path}")
             child = load_package(child_root, dep.kind)
+            child.source_type = dep.source
+            child.archive_sha256 = registry_digest
             if dep.version and not satisfies(child.version, dep.version):
                 raise fail("NVP-E-RESOLVE",
                            f"{package.identity} requires {dep.name} {dep.version}, "
@@ -538,6 +549,9 @@ def lock_text(graph: ResolvedGraph, target: str, abi: str) -> str:
             f"version = {toml_quote(package.version)}",
             f"kind = {toml_quote(package.kind)}",
             f"source = {toml_quote(str(package.root))}",
+            f"source_type = {toml_quote(package.source_type)}",
+            *( [f"archive_sha256 = {toml_quote(package.archive_sha256)}"]
+               if package.archive_sha256 else [] ),
             f"manifest_sha256 = {toml_quote(package.manifest_digest)}",
             f"source_sha256 = {toml_quote(package.source_digest)}",
             "",
@@ -610,6 +624,8 @@ def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
         cache_inputs = {
             "source_sha256": package.source_digest,
             "manifest_sha256": package.manifest_digest,
+        "source_type": package.source_type,
+        "archive_sha256": package.archive_sha256,
             "dependency_export_sha256": dependency_digest,
             "compiler_version": compiler_version,
             "backend_version": plan["toolchain"]["backend"]["version"] if backend else None,
