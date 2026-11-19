@@ -1961,8 +1961,9 @@ def command_run(args: argparse.Namespace) -> int:
     if (linker.get("status") != "succeeded" or linker.get("output") != str(executable)
             or not executable.is_file() or sha256_file(executable) != linker.get("sha256")):
         raise fail("NVP-E-RUN", "refusing to run an executable that does not match this build report")
+    program_args = args.program_args[1:] if args.program_args[:1] == ["--"] else args.program_args
     try:
-        return subprocess.run([str(executable), *args.program_args], cwd=root,
+        return subprocess.run([str(executable), *program_args], cwd=root,
                               check=False).returncode
     except OSError as error:
         raise fail("NVP-E-RUN", f"cannot start executable: {error}") from error

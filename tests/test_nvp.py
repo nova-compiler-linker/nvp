@@ -258,7 +258,7 @@ class NvpTest(unittest.TestCase):
             nvc.write_text("#!/usr/bin/env python3\nimport pathlib,sys\n"
                 "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
                 "key='--output' if '--output' in sys.argv else '-o'; out=pathlib.Path(sys.argv[sys.argv.index(key)+1])\n"
-                "out.write_text('#!/bin/sh\\nexit 17\\n'); out.chmod(0o755)\n",
+                "out.write_text('#!/bin/sh\\n[ \\\"$1\\\" = hello ] || exit 99\\nexit 17\\n'); out.chmod(0o755)\n",
                 encoding="utf-8")
             nvc.chmod(0o755)
             tools = []
