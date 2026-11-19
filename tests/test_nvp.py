@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from tools.nvp import satisfies, version_key
+from tools.nvp import load_package, satisfies, version_key
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +90,20 @@ class NvpTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 lock_texts.append((base / "app/nvp.lock").read_text(encoding="utf-8"))
             self.assertEqual(lock_texts[0], lock_texts[1])
+
+    def test_source_identity_ignores_version_control_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            package = load_package(root)
+            expected = package.source_digest
+            git_dir = root / ".git"
+            (git_dir / "objects").mkdir(parents=True)
+            (git_dir / "objects" / "pack").write_bytes(b"repository-specific object data")
+            self.assertEqual(load_package(root).source_digest, expected)
+            shutil.rmtree(git_dir)
+            git_dir.write_text("gitdir: ../shared/worktree.git\n", encoding="utf-8")
+            self.assertEqual(load_package(root).source_digest, expected)
 
     def test_workspace_members_are_resolved_locked_and_defaults_selected(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -601,7 +615,7 @@ class NvpTest(unittest.TestCase):
             (app / ".nvp/cache").symlink_to(outside, target_is_directory=True)
             result = run_nvp("resolve", "--manifest", str(manifest))
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("symlink", result.stderr)
+            self.assertIn("NVP-E-PATH", result.stderr)
             self.assertEqual(list(outside.iterdir()), [])
 
     def test_manifest_rejects_unknown_fields_and_target_mismatch(self):

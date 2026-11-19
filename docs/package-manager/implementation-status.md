@@ -13,7 +13,8 @@
 - SemVer 2.0 核心与预发布优先级、预发布约束规则、零主版本 caret 范围、精确/比较/
   caret/tilde/逗号区间；拒绝非法版本和重复 registry 版本候选。
 - 项目内 path 依赖、本地 registry `format: 1` JSON index、按约束选最高版本；lock
-  format 2 固定相对来源引用、registry 版本、归档摘要和源树摘要。frozen 优先从已校验缓存重建锁定包。
+  format 2 固定相对来源引用、registry 版本、归档摘要和源树摘要。源摘要排除 VCS
+  管理目录、构建缓存与锁文件，避免 Git 提交/fetch 改变包身份。frozen 优先从已校验缓存重建锁定包。
 - Workspace 支持 root package + 多成员：成员路径严格限定在根目录，所有成员进入依赖图
   和 lock，default_members 控制默认构建集合；未配置时构建全部成员，成员间 path 依赖
   使用稳定的 workspace 相对锁引用。

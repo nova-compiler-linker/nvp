@@ -244,16 +244,34 @@ class Package:
     @property
     def source_digest(self) -> str:
         digest = hashlib.sha256()
-        for path in sorted(self.root.rglob("*")):
-            if path.is_symlink():
-                raise fail("NVP-E-SOURCE", f"symlinks are not allowed in package sources: {path}")
-            relative = path.relative_to(self.root)
-            if (not path.is_file() or relative.parts[0] in (".nvp", "build")
-                    or relative in (Path("nvp.lock"), Path(".nvp-archive-sha256"),
-                                    Path(".nvp-source-sha256"))):
-                continue
-            digest.update(relative.as_posix().encode())
-            digest.update(path.read_bytes())
+        def walk_error(error: OSError) -> None:
+            raise error
+
+        for current_name, directories, files in os.walk(
+                self.root, topdown=True, followlinks=False, onerror=walk_error):
+            current = Path(current_name)
+            retained: list[str] = []
+            for name in sorted(directories):
+                path = current / name
+                if path.is_symlink():
+                    raise fail("NVP-E-SOURCE", f"symlinks are not allowed in package sources: {path}")
+                relative = path.relative_to(self.root)
+                if (name in (".git", ".hg", ".svn")
+                        or relative in (Path(".nvp"), Path("build"))):
+                    continue
+                retained.append(name)
+            directories[:] = retained
+            for name in sorted(files):
+                path = current / name
+                if path.is_symlink():
+                    raise fail("NVP-E-SOURCE", f"symlinks are not allowed in package sources: {path}")
+                relative = path.relative_to(self.root)
+                if (name == ".git" or not path.is_file()
+                        or relative in (Path("nvp.lock"), Path(".nvp-archive-sha256"),
+                                        Path(".nvp-source-sha256"))):
+                    continue
+                digest.update(relative.as_posix().encode())
+                digest.update(path.read_bytes())
         return digest.hexdigest()
 
     @property
