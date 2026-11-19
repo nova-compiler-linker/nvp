@@ -29,8 +29,9 @@
   `clean --cache` 明确清理缓存，普通 `clean` 只清构建产物。
 - 显式收集 Nova 模块并编排 `nvc` 生成 IR/manifest；显式提供 backend 时可调用
   `backend_bridge.py` 生成 `.o`。
-- `nvp-build.json` 记录工具身份、清单/锁摘要、依赖图、目标/ABI/Runtime profile、缓存
-  命中和产物摘要；未请求链接时 linker 明确 unavailable，不生成可执行文件。
+- `nvp-build.json` 记录 NVP/NVC/backend/NVLD 工具路径、可查询版本与二进制摘要，以及
+  清单/锁摘要、依赖图、目标/ABI/Runtime profile、缓存命中和产物摘要；未请求链接时
+  linker 明确 unavailable，不生成可执行文件。
 - 显式 `build --link` 会为 Nova 依赖生成 IR/manifest/ABI declarations、backend 对象，
   调用 NVLD object binder 绑定，再将 package objects 与根包源码交给 `nvc --emit=exe`；
   传入工具、SDK、Runtime interface 和输出路径必须显式指定。仅在工具成功且最终文件

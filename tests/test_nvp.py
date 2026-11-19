@@ -228,6 +228,40 @@ class NvpTest(unittest.TestCase):
                                 .read_text(encoding="utf-8"))
             self.assertEqual(report["linker"]["status"], "succeeded")
             self.assertEqual(report["linker"]["sha256"], hashlib.sha256(b"ELF-test").hexdigest())
+            self.assertEqual(report["toolchain"]["nvc"]["version"], "nvc test")
+
+    def test_link_rejects_tool_replacement_during_executable_pipeline(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            backend = root / "backend"
+            backend.write_text("#!/bin/sh\necho backend-v1\n", encoding="utf-8")
+            backend.chmod(0o755)
+            nvc = root / "nvc-stub"
+            nvc.write_text(
+                "#!/usr/bin/env python3\nimport pathlib,sys\n"
+                "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
+                "backend=pathlib.Path(sys.argv[sys.argv.index('--backend')+1])\n"
+                "backend.write_text('#!/bin/sh\\necho backend-v2\\n')\n"
+                "out=pathlib.Path(sys.argv[sys.argv.index('-o')+1]); out.write_bytes(b'ELF-test')\n",
+                encoding="utf-8")
+            nvc.chmod(0o755)
+            tools = []
+            for name in ("binder", "nvld"):
+                tool = root / name
+                tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
+                tool.chmod(0o755)
+                tools.append(tool)
+            sdk, runtime = root / "sdk.json", root / "runtime.json"
+            sdk.write_text("{}", encoding="utf-8")
+            runtime.write_text("{}", encoding="utf-8")
+            result = run_nvp("build", "--manifest", str(root / "nvp.toml"),
+                "--link", "--entrypoint", "--nvc", str(nvc), "--backend", str(backend),
+                "--nvld-object-bind", str(tools[0]), "--nvld-compiler-link", str(tools[1]),
+                "--sdk", str(sdk), "--runtime-interface", str(runtime),
+                "--output", str(root / "app-executable"))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("NVP-E-TOOLCHAIN", result.stderr)
 
     def test_explicit_link_pipeline_binds_nova_dependency(self):
         with tempfile.TemporaryDirectory() as temporary:

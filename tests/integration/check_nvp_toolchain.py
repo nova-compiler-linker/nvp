@@ -14,6 +14,8 @@ if os.name != "posix":
 repo = pathlib.Path(__file__).resolve().parents[2]
 nvc = pathlib.Path(sys.argv[1]).resolve()
 nvp = repo / "tools" / "nvp.py"
+version = subprocess.run([str(nvc), "--version"], text=True, capture_output=True, check=True)
+assert version.stdout.strip() == "nvc 0.1.0", version.stdout
 
 with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
     root = pathlib.Path(temporary)
@@ -76,5 +78,6 @@ with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["linker"]["status"] == "succeeded"
     assert report["linker"]["root_package"] == "tool"
+    assert report["toolchain"]["nvc"]["version"] == "nvc 0.1.0"
     assert report["linker"]["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
     assert len(report["linker"]["package_objects"]) == 1

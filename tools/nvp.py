@@ -1995,6 +1995,7 @@ def command_build(args: argparse.Namespace) -> int:
             args.nvld_object_bind, args.runtime_interface, target_package)
         _verify_package_snapshot(target_package)
         toolchain = {
+            "nvc": _tool_metadata(args.nvc),
             "backend": _tool_metadata(args.backend),
             "nvld_object_bind": _tool_metadata(args.nvld_object_bind),
             "nvld_compiler_link": _tool_metadata(args.nvld_compiler_link),
@@ -2023,9 +2024,15 @@ def command_build(args: argparse.Namespace) -> int:
         result = subprocess.run(command, check=False, stdin=subprocess.DEVNULL)
         if result.returncode:
             raise fail("NVP-E-LINKER", f"nvc/NVLD executable pipeline failed with exit {result.returncode}")
+        for executable, metadata in ((args.nvc, toolchain["nvc"]),
+                                     (args.backend, toolchain["backend"]),
+                                     (args.nvld_object_bind, toolchain["nvld_object_bind"]),
+                                     (args.nvld_compiler_link, toolchain["nvld_compiler_link"])):
+            _verify_tool_snapshot(executable, metadata)
         if not output.is_file() or output.stat().st_size == 0:
             raise fail("NVP-E-LINKER", "linker reported success without producing the executable")
         plan_data = json.loads(plan.read_text(encoding="utf-8"))
+        plan_data["toolchain"].update(toolchain)
         plan_data["linker"] = {"status": "succeeded", "root_package": target_package.name,
                           "output": str(output),
                           "sha256": sha256_file(output), "toolchain": toolchain,
