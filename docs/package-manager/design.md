@@ -21,8 +21,9 @@
 - `uni` 是唯一预导入包，其余包需要显式导入；
 - `nvc` 负责语言前端、Typed AST/中端 lowering 和目标交付；
 - 当前后端目标为显式选择的 `x86_64-unknown-linux-gnu`；
-- 当前正式 `nvld` 尚未实现，开发阶段链接使用 Clang + LLD；
-- 包管理器不实现 linker、Runtime、GC、调度器或标准库。
+- `nvld` 作为独立工具由 linker 项目维护；NVC 提供显式工具接口，NVP 的 `--link`
+  调用该接口，不把 linker 算法放进包管理器；
+- 包管理器不实现 ELF linker、Runtime、GC、调度器或标准库。
 
 “包管理器完成”只表示依赖和构建输入能够被确定、验证和交付；不能把它
 表述为已经完成最终可执行文件链接。
@@ -41,7 +42,7 @@
 6. 项目包、路径包、注册表包和原生包的统一发现模型；
 7. 将所有 Nova 模块交给 `nvc`，不依赖隐式文件发现；
 8. 将导出元数据、目标文件和原生包产物交给后续链接阶段；
-9. 在 `nvld` 不存在时明确停止或使用显式开发链接器适配；
+9. 默认只准备链接输入；只有用户显式配置 NVC/NVLD 工具链时才链接；
 10. 可复现、可审计、可清理和可诊断的构建目录。
 
 ### 2.2 非目标
@@ -72,11 +73,11 @@
 
 | 工具 | 职责 | 首版状态 |
 |---|---|---|
-| `nvp` | 清单、依赖、缓存、构建编排、产物清单 | 本设计目标 |
+| `nvp` | 清单、依赖、缓存、构建编排、产物清单 | 当前实现，含显式 NVC/NVLD 接入 |
 | `nvc` | Nova 源码分析、Contract、lowering、IR/目标交付 | 当前已有 |
 | `nova-llvm-backend` | LLVM 18 IR 到 x86-64 ELF `.o`/`.s` | 当前已有 |
-| `nvld` | Nova 符号、包元数据、目标文件和 Runtime 链接 | 尚未实现 |
-| Clang + LLD | 开发阶段显式链接适配 | 临时开发方案 |
+| `nvld` | Nova 符号、包元数据、目标文件和 Runtime 链接 | 外部工具；由 NVC 显式调用 |
+| Clang + LLD | 通用开发阶段链接 | 不作为 NVP/NVC 的隐式回退 |
 | Nova Runtime | GC、字符串、数组、任务和运行时函数 | 不由 `nvp` 实现 |
 
 `nvp` 必须将工具版本、路径和能力写入构建上下文。不能因为系统上存在
@@ -414,7 +415,9 @@ dependencies = []
 
 ### 10.0 当前本地 registry index 格式
 
-首版只读取清单显式配置的本地 JSON index，不实现 HTTP、认证、签名或 Git。
+当前只读取清单显式配置的本地 JSON registry index；远程 registry 的 HTTP、认证、签名
+和信任根仍未实现。固定完整 commit 的 Git 依赖是单独的来源类型，HTTPS 需要显式
+`--allow-network`，并关闭 hooks、全局配置和子模块递归。
 配置方式为 `[registries.default]` 下的 `index = "registry/index.json"`；路径
 必须位于项目 workspace 根目录内。文件使用 UTF-8、`format: 1`，包候选按版本
 列出，例如：
@@ -562,41 +565,27 @@ pass_configuration
 - 猜测缺失导出；
 - 把多个不兼容 ABI 的对象强行合并。
 
-## 13. `nvld` 未实现时的阶段行为
+## 13. 链接阶段行为
 
 ### 13.1 默认行为
 
-当用户执行完整程序构建而 `nvld` 不存在时：
+默认 `nvp build` 只准备经过校验的 IR、manifest、可选对象和构建报告，不链接。
+仅当用户显式使用 `--link` 并提供 NVC、backend、NVLD binder/linker、SDK 和 Runtime
+interface 后，才调用 `nvc --emit=exe`。显式链接时工具缺失或失败：
 
 1. `nvp` 完成清单解析、依赖获取、源码编译和目标文件准备；
-2. 生成 `build/<profile>/link-inputs.json`；
-3. 生成明确诊断：
-   `NVP-E-LINKER-UNAVAILABLE`；
-4. 返回非零退出码；
-5. 不生成成功形状的最终可执行文件。
+2. 保留失败诊断并返回非零退出码；
+3. 不得生成成功形状的最终可执行文件；
+4. linker 不可用状态写入构建报告。
 
-### 13.2 显式开发链接适配
+Nova 依赖通过 NVC ABI declarations、backend 对象和 NVLD object binder 进入链接流程；
+Native 依赖因缺少正式 Native ABI contract 生成暂时拒绝。
 
-开发阶段可以允许：
+### 13.2 NVLD 交接边界
 
-```toml
-[link]
-driver = "clang"
-linker = "lld"
-profile = "development"
-```
-
-但必须满足：
-
-- 用户显式启用；
-- `clang`、`lld` 的版本和路径写入构建报告；
-- 输入对象、Runtime 库和系统库由清单明确列出；
-- 不能把开发链接结果称为 `nvld` 兼容结果；
-- 不能因此宣称正式 Nova Runtime 或原生包 ABI 已完成。
-
-### 13.3 未来 `nvld` 接口
-
-未来 `nvld` 应接收：
+当前 NVC driver 使用显式 argv 调用 backend、`nvld-object-bind` 和
+`nvld-compiler-link`，不消费下列 JSON 文件。未来若 NVP 与 NVLD 增加独立机器协议，
+该协议可包含：
 
 ```text
 link-inputs.json
@@ -691,8 +680,8 @@ nvp publish
 
 ### 15.3 `run` 的边界
 
-`nvp run` 只有在最终可执行文件成功生成后才运行。若 `nvld` 未实现且没有
-显式开发链接适配，`run` 必须在链接前失败，不得运行旧的构建产物。
+`nvp run` 只有在本次 NVC/NVLD pipeline 成功且可执行文件摘要与构建报告一致后才运行；
+参数经 argv 传递，不得运行旧的构建产物。
 
 ## 16. 构建状态机
 
@@ -735,7 +724,7 @@ ReadManifest
 | `NVP-E-SOURCE` | 源码树不合法 |
 | `NVP-E-COMPILE` | `nvc` 或原生编译失败 |
 | `NVP-E-ABI` | 目标/ABI/元数据不匹配 |
-| `NVP-E-LINKER-UNAVAILABLE` | `nvld` 不存在且未启用开发适配 |
+| `NVP-E-LINKER-UNAVAILABLE` | 未请求链接或 linker 工具未显式提供 |
 | `NVP-E-LINK` | 链接输入或链接过程失败 |
 | `NVP-E-RUN` | 可执行文件启动失败 |
 
@@ -840,8 +829,8 @@ build/<profile>/nvp-build.json
 - 多模块交给 `nvc`；
 - Contract/IR/目标文件产物一致；
 - ABI/target 不匹配被拒绝；
-- `nvld` 缺失时生成明确错误；
-- 显式 Clang + LLD 适配不冒充 `nvld`；
+- 默认不链接并在报告中标明 linker unavailable；
+- 显式 NVC/NVLD 工具调用失败时不生成成功形状的产物；
 - 缺失 `main`、重复 `main` 在正确阶段报告。
 
 ### 20.5 端到端验收
@@ -855,13 +844,14 @@ build/<profile>/nvp-build.json
 - `tests/nova/multi_mod.nova` 与 `lib_mod.nova`；
 - 数组、字符串、构造、虚调用和 Runtime ABI 样例。
 
-在 `nvld` 尚未实现前，验收止于：
+未提供真实 backend、NVLD、SDK 和 Runtime interface 时，工具替身验收止于 NVP→NVC
+接口交接，不等同真实链接验收：
 
 ```text
 nvp resolve → nvc → backend → verified .o + metadata + link-inputs.json
 ```
 
-正式完整程序验收需待：
+完整工具链环境的端到端验收应覆盖：
 
 ```text
 verified .o + metadata + runtime → nvld → executable
@@ -899,15 +889,14 @@ verified .o + metadata + runtime → nvld → executable
 - `.novai` 校验；
 - C++17 编译隔离；
 - binding manifest；
-- native ABI/target 校验；
+- native target/ABI manifest 字段校验；Native ABI contract 与链接仍未完成；
 - `--allow-native` 权限控制。
 
 ### M4：链接适配
 
-- 首先支持显式 Clang + LLD 开发适配；
-- 不把它命名为 `nvld`；
-- `nvld` 完成后再实现正式链接输入协议；
-- 补齐缺失/重复 `main`、符号和 Runtime 验收。
+- 已由 NVC driver 显式调用 backend、NVLD object binder 与 NVLD compiler linker；
+- NVP 为 Nova 依赖生成 ABI declarations 并绑定 package objects；
+- Native ABI contract、真实 SDK/Runtime/NVLD 端到端验收仍待完成。
 
 ### M5：发布和 CI
 
