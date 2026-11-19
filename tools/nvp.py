@@ -482,16 +482,141 @@ def validate_native_interface(path: Path) -> None:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise fail("NVP-E-NATIVE", f"cannot read native interface {path}: {error}") from error
-    text = re.sub(r"#[^\n]*", "", text)
-    text = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', text)
-    if re.search(r"\basync\b", text):
+    lexical = re.compile(r"\s+|//[^\n]*|#[^\n]*|/\*[\s\S]*?\*/|"
+                         r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|'
+                         r"[A-Za-z_][A-Za-z0-9_]*|->|::|<-|[^\s]")
+    tokens: list[str] = []
+    offset = 0
+    for match in lexical.finditer(text):
+        if match.start() != offset:
+            raise fail("NVP-E-NATIVE", f"invalid token in {path} at byte {offset}")
+        offset = match.end()
+        token = match.group(0)
+        if token.isspace() or token.startswith(("//", "#", "/*")):
+            continue
+        tokens.append(token)
+    if offset != len(text):
+        raise fail("NVP-E-NATIVE", f"invalid token in {path} at byte {offset}")
+    if "async" in tokens:
         raise fail("NVP-E-NATIVE", f"async declarations are forbidden in {path}")
-    if re.search(r"\)\s*\{", text):
-        raise fail("NVP-E-NATIVE", f"function bodies are forbidden in {path}")
-    if re.search(r"\b[A-Za-z_$][\w$]*(?:\s*\[[^]]*\])?\s*=\s*(?!>)", text):
-        raise fail("NVP-E-NATIVE", f"field initializers are forbidden in {path}")
-    if text.count("{") != text.count("}"):
-        raise fail("NVP-E-NATIVE", f"unbalanced class braces in {path}")
+
+    index = 0
+    def error(message: str) -> NvpError:
+        return fail("NVP-E-NATIVE", f"{message} in {path} near token {index + 1}")
+
+    def statement(allow_initializer: bool, require_initializer: bool = False) -> None:
+        nonlocal index
+        stack: list[str] = []
+        initialized = False
+        closing = {")": "(", "]": "[", "}": "{"}
+        while index < len(tokens):
+            token = tokens[index]
+            if token in ("{", "}"):
+                raise error("bodies and nested blocks are forbidden in an interface")
+            if token in ("(", "["):
+                stack.append(token)
+            elif token in closing:
+                if not stack or stack.pop() != closing[token]:
+                    raise error("unbalanced delimiters")
+            elif token == "=" and not stack:
+                initialized = True
+                if not allow_initializer:
+                    raise error("instance field initializers are forbidden")
+            elif token == ";" and not stack:
+                index += 1
+                if require_initializer and not initialized:
+                    raise error("static fields require an initializer")
+                return
+            index += 1
+        raise error("declaration must end with ';'")
+
+    def function(member: bool) -> None:
+        nonlocal index
+        index += 1
+        if index >= len(tokens) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tokens[index]):
+            raise error("function declaration needs a name")
+        constructor = tokens[index] == "__constructor__"
+        if constructor and not member:
+            raise error("constructor is only valid inside a class")
+        index += 1
+        begin = index
+        statement(False)
+        signature = tokens[begin:index - 1]
+        if "(" not in signature or ")" not in signature:
+            raise error("function declaration needs a parameter list")
+        if constructor and "->" in signature:
+            raise error("constructor cannot declare a return type")
+
+    def class_declaration() -> None:
+        nonlocal index
+        index += 1
+        if index >= len(tokens) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tokens[index]):
+            raise error("class declaration needs a name")
+        index += 1
+        while index < len(tokens) and tokens[index] != "{":
+            if tokens[index] == ";":
+                raise error("malformed class header")
+            index += 1
+        if index >= len(tokens):
+            raise error("class body is missing")
+        index += 1
+        while index < len(tokens) and tokens[index] != "}":
+            if tokens[index] not in ("public", "protected", "private"):
+                raise error("members must appear inside an access group")
+            index += 1
+            if index >= len(tokens) or tokens[index] != "{":
+                raise error("access group needs a body")
+            index += 1
+            while index < len(tokens) and tokens[index] != "}":
+                static = tokens[index] == "static"
+                if static:
+                    index += 1
+                override = index < len(tokens) and tokens[index] == "override"
+                if override:
+                    index += 1
+                constant = index < len(tokens) and tokens[index] == "const"
+                if constant:
+                    index += 1
+                if index < len(tokens) and tokens[index] == "function":
+                    if constant:
+                        raise error("const function is invalid")
+                    if static and override:
+                        raise error("static method cannot be override")
+                    if (static and index + 1 < len(tokens)
+                            and tokens[index + 1] == "__constructor__"):
+                        raise error("constructor cannot be static")
+                    function(True)
+                    continue
+                if override:
+                    raise error("override only applies to methods")
+                if index >= len(tokens) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tokens[index]):
+                    raise error("class member must be a field or function")
+                index += 1
+                if index >= len(tokens) or tokens[index] != ":":
+                    raise error("field needs a type")
+                index += 1
+                statement(False)
+            if index >= len(tokens):
+                raise error("access group is not closed")
+            index += 1
+        if index >= len(tokens):
+            raise error("class is not closed")
+        index += 1
+        if index < len(tokens) and tokens[index] == ";":
+            index += 1
+
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "function":
+            function(False)
+        elif token == "class":
+            class_declaration()
+        elif token in ("type", "const"):
+            declaration = token
+            index += 1
+            statement(True, declaration == "const")
+        else:
+            raise error(f"unsupported top-level declaration '{token}'")
 
 
 @dataclass

@@ -680,6 +680,37 @@ class NvpTest(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("async declarations are forbidden", bad.stderr)
 
+    def test_native_interface_rejects_unknown_declarations_and_bodies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            invalid = ("garbage;", "async function work();",
+                       "function work() { return 1; }",
+                       "class C { public { function f() { } } }")
+            for number, contents in enumerate(invalid):
+                self.make_package(root / str(number), "native_pkg")
+                package = root / str(number)
+                (package / "native.novai").write_text(contents, encoding="utf-8")
+                with (package / "nvp.toml").open("a", encoding="utf-8") as manifest:
+                    manifest.write('\n[native]\ninterface = "native.novai"\n')
+                result = run_nvp("resolve", "--manifest", str(package / "nvp.toml"))
+                self.assertNotEqual(result.returncode, 0, contents)
+                self.assertIn("NVP-E-NATIVE", result.stderr)
+
+    def test_native_interface_ignores_comments_and_string_contents(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "native_pkg")
+            (root / "native.novai").write_text(
+                '// async function bad() { }\nfunction work(value: string) -> string;\n',
+                encoding="utf-8")
+            (root / "native.cpp").write_text("", encoding="utf-8")
+            with (root / "nvp.toml").open("a", encoding="utf-8") as manifest:
+                manifest.write('\n[native]\ninterface = "native.novai"\n'
+                               'compiler = "cxx"\nstandard = "c++17"\n'
+                               'sources = ["native.cpp"]\n')
+            result = run_nvp("resolve", "--manifest", str(root / "nvp.toml"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_build_cache_hits_then_invalidates_on_source_change(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
