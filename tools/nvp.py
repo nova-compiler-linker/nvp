@@ -1746,6 +1746,30 @@ def command_build(args: argparse.Namespace) -> int:
     raise fail("NVP-E-LINKER-UNAVAILABLE", "use --link with explicit compiler, NVLD and SDK inputs")
 
 
+def command_run(args: argparse.Namespace) -> int:
+    args.link = True
+    result = command_build(args)
+    if result:
+        return result
+    root = canonical(Path(args.manifest).parent if args.manifest else Path.cwd())
+    package = load_package(root)
+    executable = canonical(Path(args.output) if args.output else root / package.name)
+    report_path = root / ".nvp" / "build" / args.target / "nvp-build.json"
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise fail("NVP-E-RUN", f"cannot read current build report: {error}") from error
+    linker = report.get("linker", {})
+    if (linker.get("status") != "succeeded" or linker.get("output") != str(executable)
+            or not executable.is_file() or sha256_file(executable) != linker.get("sha256")):
+        raise fail("NVP-E-RUN", "refusing to run an executable that does not match this build report")
+    try:
+        return subprocess.run([str(executable), *args.program_args], cwd=root,
+                              check=False).returncode
+    except OSError as error:
+        raise fail("NVP-E-RUN", f"cannot start executable: {error}") from error
+
+
 def command_list(args: argparse.Namespace) -> int:
     graph, _ = resolve_from_args(args)
     for package in graph.ordered():
@@ -1816,31 +1840,35 @@ def parser() -> argparse.ArgumentParser:
     remove.set_defaults(function=lambda args: mutate_dependencies(args, remove=True))
     update = sub.add_parser("update", parents=[common])
     update.set_defaults(function=command_update)
+    def add_build_options(item: argparse.ArgumentParser) -> None:
+        item.add_argument("--locked", action="store_true")
+        item.add_argument("--frozen", action="store_true")
+        item.add_argument("--no-lock", action="store_true")
+        item.add_argument("--nvc", default=None)
+        item.add_argument("--backend", default=None)
+        item.add_argument("--entrypoint", action="store_true")
+        item.add_argument("--pass", dest="passes", action="append", default=[])
+        item.add_argument("--allow-native", action="store_true")
+        item.add_argument("--native-cc", default=None)
+        item.add_argument("--native-cxx", default=None)
+        item.add_argument("--link", action="store_true")
+        item.add_argument("--nvld-object-bind", default=None)
+        item.add_argument("--nvld-compiler-link", default=None)
+        item.add_argument("--sdk", default=None)
+        item.add_argument("--runtime-interface", default=None)
+        item.add_argument("--output", default=None)
+        item.add_argument("--build-directory", default=None)
+        item.add_argument("--link-cache-directory", default=None)
+        item.add_argument("--link-map", default=None)
+        item.add_argument("--link-trace", default=None)
+        item.add_argument("--allow-dev-link", action="store_true")
     build = sub.add_parser("build", parents=[common])
-    build.add_argument("--locked", action="store_true")
-    build.add_argument("--frozen", action="store_true")
-    build.add_argument("--no-lock", action="store_true")
-    build.add_argument("--nvc", default=None)
-    build.add_argument("--backend", default=None,
-                       help="explicit nova-llvm-backend executable; does not link")
-    build.add_argument("--entrypoint", action="store_true")
-    build.add_argument("--pass", dest="passes", action="append", default=[])
-    build.add_argument("--allow-native", action="store_true",
-                       help="compile declared native sources with explicit compilers")
-    build.add_argument("--native-cc", default=None)
-    build.add_argument("--native-cxx", default=None)
-    build.add_argument("--link", action="store_true", help="link the root package using explicit NVLD tools")
-    build.add_argument("--nvld-object-bind", default=None)
-    build.add_argument("--nvld-compiler-link", default=None)
-    build.add_argument("--sdk", default=None)
-    build.add_argument("--runtime-interface", default=None)
-    build.add_argument("--output", default=None)
-    build.add_argument("--build-directory", default=None)
-    build.add_argument("--link-cache-directory", default=None)
-    build.add_argument("--link-map", default=None)
-    build.add_argument("--link-trace", default=None)
-    build.add_argument("--allow-dev-link", action="store_true")
+    add_build_options(build)
     build.set_defaults(function=command_build)
+    run = sub.add_parser("run", parents=[common])
+    add_build_options(run)
+    run.add_argument("program_args", nargs=argparse.REMAINDER)
+    run.set_defaults(function=command_run)
     clean = sub.add_parser("clean", parents=[common])
     clean.add_argument("--cache", action="store_true",
                        help="also remove verified source and artifact caches")

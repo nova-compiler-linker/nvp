@@ -51,7 +51,8 @@
 - 原生编译的 OS 级沙箱隔离和 ABI 自动推断。显式 `--allow-native` 是授权开关，
   不是沙箱；不可信 native 源仍需在隔离构建环境中运行。
 - `.novai` 完整语法、类型、别名展开、引用字段和静态字段类型校验。
-- `nvp run`、`publish`、正式跨工具 lock/index 格式兼容保证。
+- `nvp publish`、正式跨工具 lock/index 格式兼容保证。
+- `nvp run` 已实现：要求本次 NVC/NVLD build 成功，验证构建报告与可执行文件摘要一致后才启动目标程序；参数通过 argv 传递，不经 shell。
 - NVP 不实现 `nvld`、ELF 符号解析/重定位；真实 executable pipeline 通过显式 NVC/NVLD
   工具接入，但依赖包端到端链接尚未交付。
 

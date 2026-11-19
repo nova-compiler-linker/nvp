@@ -200,6 +200,32 @@ class NvpTest(unittest.TestCase):
                                 .read_text(encoding="utf-8"))
             self.assertEqual(report["linker"]["status"], "succeeded")
             self.assertEqual(len(report["linker"]["package_objects"]), 1)
+
+    def test_run_executes_only_reported_fresh_executable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            nvc = root / "nvc-stub"
+            nvc.write_text("#!/usr/bin/env python3\nimport pathlib,sys\n"
+                "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
+                "key='--output' if '--output' in sys.argv else '-o'; out=pathlib.Path(sys.argv[sys.argv.index(key)+1])\n"
+                "out.write_text('#!/bin/sh\\nexit 17\\n'); out.chmod(0o755)\n",
+                encoding="utf-8")
+            nvc.chmod(0o755)
+            tools = []
+            for name in ("backend", "binder", "nvld"):
+                tool = root / name
+                tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
+                tool.chmod(0o755)
+                tools.append(tool)
+            sdk, runtime = root / "sdk.json", root / "runtime.json"
+            sdk.write_text("{}", encoding="utf-8")
+            runtime.write_text("{}", encoding="utf-8")
+            result = run_nvp("run", "--manifest", str(root / "nvp.toml"),
+                "--entrypoint", "--nvc", str(nvc), "--backend", str(tools[0]),
+                "--nvld-object-bind", str(tools[1]), "--nvld-compiler-link", str(tools[2]),
+                "--sdk", str(sdk), "--runtime-interface", str(runtime), "--", "hello")
+            self.assertEqual(result.returncode, 17, result.stderr)
             self.assertFalse((root / ".nvp" / "build" / "x86_64-unknown-linux-gnu" / "app").exists())
 
     def test_cycle_is_rejected_at_package_layer(self):
