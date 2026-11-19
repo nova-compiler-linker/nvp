@@ -14,6 +14,9 @@
   caret/tilde/逗号区间；拒绝非法版本和重复 registry 版本候选。
 - 项目内 path 依赖、本地 registry `format: 1` JSON index、按约束选最高版本；lock
   format 2 固定相对来源引用、registry 版本、归档摘要和源树摘要。frozen 优先从已校验缓存重建锁定包。
+- Workspace 支持 root package + 多成员：成员路径严格限定在根目录，所有成员进入依赖图
+  和 lock，default_members 控制默认构建集合；未配置时构建全部成员，成员间 path 依赖
+  使用稳定的 workspace 相对锁引用。
 - 固定完整 commit 的 Git 依赖，支持 HTTPS 和本地 `file://`；HTTPS 需要显式
   `--allow-network`。禁用 hooks、全局配置和子模块递归，归档经过同一套安全检查。
 - SHA-256 source/artifact cache、缓存损坏检测、原子发布和并发锁；artifact cache key
@@ -42,7 +45,6 @@
 
 - Native 依赖的 ABI contract 生成、对象绑定与最终链接。Nova dependency object 链路
   已接通；native compiler产物不能仅凭 `.novai` 路径安全地伪装为已校验 ABI 对象。
-- workspace 多成员选择、默认成员构建和统一锁策略。
 - 远程 registry 下载、认证、签名验证、信任根和发布协议。当前 registry 仅为显式配置
   的本地 index；没有伪装成远程能力。
 - Git commit 签名验证和远程来源身份策略；当前 HTTPS Git 只保证 commit/hash 固定，

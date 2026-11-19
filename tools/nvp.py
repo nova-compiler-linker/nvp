@@ -238,6 +238,8 @@ class Package:
     native_sources: list[Path] = field(default_factory=list)
     native_include_dirs: list[Path] = field(default_factory=list)
     git_revision: str | None = None
+    workspace_members: list[str] = field(default_factory=list)
+    workspace_default_members: list[str] = field(default_factory=list)
 
     @property
     def source_digest(self) -> str:
@@ -448,11 +450,30 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
     if not isinstance(workspace, dict):
         raise fail("NVP-E-MANIFEST", "[workspace] must be a table")
     _check_keys(workspace, {"members", "default_members"}, "[workspace]")
+    members = workspace.get("members", [])
+    defaults = workspace.get("default_members", members)
+    for label, values in (("members", members), ("default_members", defaults)):
+        if (not isinstance(values, list) or any(not isinstance(item, str) or not item
+                                                for item in values)):
+            raise fail("NVP-E-MANIFEST", f"workspace.{label} must be an array of relative package paths")
+        if len(values) != len(set(values)):
+            raise fail("NVP-E-MANIFEST", f"workspace.{label} contains duplicate paths")
+        for item in values:
+            if is_absolute_reference(item) or "*" in item or "?" in item:
+                raise fail("NVP-E-MANIFEST", f"workspace.{label} contains an unsupported path: {item}")
+            member_root = canonical(root / item)
+            if (not under(member_root, root) or member_root == root
+                    or not (member_root / "nvp.toml").is_file()):
+                raise fail("NVP-E-MANIFEST", f"workspace member is missing or escapes workspace: {item}")
+    if not set(defaults).issubset(members):
+        raise fail("NVP-E-MANIFEST", "workspace.default_members must be a subset of workspace.members")
     return Package(root, name, version, edition, kind, manifest_digest, deps, target,
                    interface, native_compiler, native_standard,
                    build_target=build_target, build_abi=build_abi,
                    native_sources=sorted(native_sources),
-                   native_include_dirs=sorted(native_include_dirs))
+                   native_include_dirs=sorted(native_include_dirs),
+                   workspace_members=list(members),
+                   workspace_default_members=list(defaults))
 
 
 def validate_native_interface(path: Path) -> None:
@@ -476,6 +497,7 @@ def validate_native_interface(path: Path) -> None:
 class ResolvedGraph:
     root: Package
     packages: dict[str, Package]
+    workspace_build_roots: list[str] = field(default_factory=list)
 
     def ordered(self) -> list[Package]:
         return [self.packages[key] for key in sorted(self.packages)]
@@ -492,8 +514,25 @@ class ResolvedGraph:
                 if child:
                     visit(child)
             result.append(package)
-        for package in self.ordered():
+        roots = [self.packages[name] for name in self.workspace_build_roots
+                 if name in self.packages]
+        if not roots:
+            roots = self.ordered()
+        for package in roots:
             visit(package)
+        return result
+
+    def dependency_order(self, root: Package) -> list[Package]:
+        result: list[Package] = []
+        visited: set[str] = set()
+        def visit(package: Package) -> None:
+            for dependency in sorted(package.dependencies, key=lambda item: item.name):
+                child = self.packages.get(dependency.name)
+                if child and child.name not in visited:
+                    visited.add(child.name)
+                    visit(child)
+                    result.append(child)
+        visit(root)
         return result
 
 
@@ -878,6 +917,8 @@ class Resolver:
         self.packages: dict[str, Package] = {}
         self.visiting: list[str] = []
         self.source_roots: dict[tuple[str, str], Path] = {}
+        self.workspace_build_roots: list[str] = []
+        self.workspace_source_paths: dict[Path, str] = {}
 
     def resolve(self) -> ResolvedGraph:
         if self.target != SUPPORTED_TARGET:
@@ -911,8 +952,34 @@ class Resolver:
         root.source_reference = "workspace:."
         if root.build_target not in (None, self.target) or root.build_abi not in (None, self.abi):
             raise fail("NVP-E-RESOLVE", "manifest build target/ABI does not match selected target/ABI")
+        for relative in root.workspace_members:
+            self.workspace_source_paths[canonical(root.root / relative)] = Path(relative).as_posix()
         self._visit(root)
-        return ResolvedGraph(root, self.packages)
+        member_names: set[str] = set()
+        for relative in root.workspace_members:
+            member = load_package(root.root / relative)
+            if member.name == root.name or member.name in member_names:
+                raise fail("NVP-E-MANIFEST", f"duplicate workspace package identity: {member.name}")
+            member_names.add(member.name)
+            member.source_type = "workspace"
+            member.source_reference = "workspace:" + Path(relative).as_posix()
+            if member.build_target not in (None, self.target) or member.build_abi not in (None, self.abi):
+                raise fail("NVP-E-RESOLVE", f"{member.identity} target/ABI does not match selected target/ABI")
+            self._visit(member)
+            if self.locked:
+                entry = self.locked_packages.get(member.name)
+                if (not entry or entry.get("version") != member.version
+                        or entry.get("source") != member.source_reference
+                        or entry.get("source_type") != "workspace"
+                        or entry.get("manifest_sha256") != member.manifest_digest
+                        or entry.get("source_sha256") != member.source_digest):
+                    raise fail("NVP-E-LOCK", f"workspace member drift for {member.identity}")
+        selected_names = root.workspace_default_members or root.workspace_members
+        self.workspace_build_roots = [root.name]
+        for relative in selected_names:
+            selected = load_package(root.root / relative)
+            self.workspace_build_roots.append(selected.name)
+        return ResolvedGraph(root, self.packages, self.workspace_build_roots)
 
     def _visit(self, package: Package) -> None:
         if package.identity in self.visiting:
@@ -959,10 +1026,13 @@ class Resolver:
                            f"dependency '{dep.name}' resolved to package '{child.name}'")
             if child.build_target not in (None, self.target) or child.build_abi not in (None, self.abi):
                 raise fail("NVP-E-RESOLVE", f"{child.identity} target/ABI does not match selected target/ABI")
-            child.source_type = dep.source
+            workspace_relative = self.workspace_source_paths.get(canonical(child.root))
+            child.source_type = "workspace" if workspace_relative else dep.source
             child.archive_sha256 = registry_digest
             child.git_revision = git_revision
-            if dep.source == "registry":
+            if workspace_relative:
+                child.source_reference = "workspace:" + workspace_relative
+            elif dep.source == "registry":
                 child.source_reference = f"registry:{dep.registry or 'default'}"
             elif dep.source == "git":
                 child.source_reference = f"git:{dep.git_url}#{git_revision}"
@@ -1311,9 +1381,7 @@ def compile_link_dependencies(graph: ResolvedGraph, build_root: Path, target: st
     tool_metadata = {tool: _tool_metadata(tool) for tool in (nvc, backend, binder)}
     result: list[Path] = []
     bridge = Path(__file__).resolve().parent / "backend_bridge.py"
-    for package in graph.build_order():
-        if package is graph.root:
-            continue
+    for package in graph.dependency_order(graph.root):
         if package.kind != "nova":
             raise fail("NVP-E-LINKER", f"cannot bind non-Nova dependency {package.identity}")
         _verify_package_snapshot(package)

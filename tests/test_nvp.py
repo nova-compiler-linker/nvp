@@ -82,6 +82,41 @@ class NvpTest(unittest.TestCase):
                 lock_texts.append((base / "app/nvp.lock").read_text(encoding="utf-8"))
             self.assertEqual(lock_texts[0], lock_texts[1])
 
+    def test_workspace_members_are_resolved_locked_and_defaults_selected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            self.make_package(root / "packages" / "core", "core")
+            self.make_package(root / "packages" / "tools", "tools",
+                              dependency=("core", "../core"))
+            manifest = root / "nvp.toml"
+            with manifest.open("a", encoding="utf-8") as stream:
+                stream.write('\n[workspace]\nmembers = ["packages/core", "packages/tools"]\n'
+                             'default_members = ["packages/core"]\n')
+            resolve = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertEqual(resolve.returncode, 0, resolve.stderr)
+            lock = (root / "nvp.lock").read_text(encoding="utf-8")
+            self.assertIn('source = "workspace:packages/core"', lock)
+            self.assertIn('source = "workspace:packages/tools"', lock)
+            listing = run_nvp("list", "--manifest", str(manifest))
+            self.assertEqual(listing.returncode, 0, listing.stderr)
+            self.assertIn("core 0.1.0", listing.stdout)
+            self.assertIn("tools 0.1.0", listing.stdout)
+            frozen = run_nvp("resolve", "--manifest", str(manifest), "--frozen")
+            self.assertEqual(frozen.returncode, 0, frozen.stderr)
+            nvc = root / "nvc-stub"
+            nvc.write_text("#!/usr/bin/env python3\nimport pathlib,sys\n"
+                "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
+                "for opt,data in [('--output',b'; ir'),('--manifest',b'{}')] :\n"
+                " pathlib.Path(sys.argv[sys.argv.index(opt)+1]).write_bytes(data)\n",
+                encoding="utf-8")
+            nvc.chmod(0o755)
+            built = run_nvp("build", "--manifest", str(manifest), "--nvc", str(nvc))
+            self.assertEqual(built.returncode, 4, built.stderr)
+            report = json.loads((root / ".nvp/build/x86_64-unknown-linux-gnu/nvp-build.json")
+                                .read_text(encoding="utf-8"))
+            self.assertEqual(report["cache_misses"], ["app", "core"])
+
     def test_locked_build_rejects_missing_lock(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
