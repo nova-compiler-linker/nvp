@@ -28,11 +28,18 @@ with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
     (core / "nvp.toml").write_text(
         '[package]\nname = "core"\nversion = "1.0.0"\nedition = "nova-2"\n',
         encoding="utf-8")
+    tool = app / "packages" / "tool"
+    tool_source = tool / "src" / "main.nova"
+    tool_source.parent.mkdir(parents=True)
+    tool_source.write_text("function main() -> int { return 1; }\n", encoding="utf-8")
+    (tool / "nvp.toml").write_text(
+        '[package]\nname = "tool"\nversion = "1.0.0"\nedition = "nova-2"\n'
+        '[dependencies]\ncore = { path = "../../../core" }\n', encoding="utf-8")
     manifest = app / "nvp.toml"
     manifest.write_text(
         '[package]\nname = "app"\nversion = "1.0.0"\nedition = "nova-2"\n'
         '[package.targets]\nmain = "src/main.nova"\n'
-        '[dependencies]\ncore = { path = "../core" }\n'
+        '[workspace]\nmembers = ["packages/tool"]\ndefault_members = []\n'
         '[build]\ntarget = "x86_64-unknown-linux-gnu"\nabi = "nova-runtime-v1"\n',
         encoding="utf-8")
 
@@ -47,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
                    "pathlib.Path(a[a.index(key)+1]).write_bytes(b'OBJECT')\n")
     binder = tool("binder", "assert a[:2]==['--declarations','--runtime-interface']\n"
                   "decl=json.loads(pathlib.Path(a[4]).read_text())\n"
-                  "assert decl['schema']==1 and decl['package']['name'] in ('app','core')\n"
+                  "assert decl['schema']==1 and decl['package']['name'] in ('app','core','tool')\n"
                   "pathlib.Path(a[5]).write_bytes(pathlib.Path(a[3]).read_bytes())\n")
     linker = tool("linker", "assert '--root-package' in a and '--application' in a and '--package' in a\n"
                   "pathlib.Path(a[a.index('--output')+1]).write_bytes(b'LINKED TEST IMAGE')\n")
@@ -55,9 +62,10 @@ with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
     runtime = root / "runtime-interface.json"
     sdk.write_text("{}", encoding="utf-8")
     runtime.write_text("{}", encoding="utf-8")
-    output = app / "app"
+    output = app / "tool-executable"
     command = [sys.executable, str(nvp), "build", "--manifest", str(manifest),
-               "--link", "--entrypoint", "--nvc", str(nvc), "--backend", str(backend),
+               "--link", "--workspace-member", "tool", "--entrypoint",
+               "--nvc", str(nvc), "--backend", str(backend),
                "--nvld-object-bind", str(binder), "--nvld-compiler-link", str(linker),
                "--sdk", str(sdk), "--runtime-interface", str(runtime),
                "--output", str(output)]
@@ -67,5 +75,6 @@ with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
     report_path = app / ".nvp" / "build" / "x86_64-unknown-linux-gnu" / "nvp-build.json"
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["linker"]["status"] == "succeeded"
+    assert report["linker"]["root_package"] == "tool"
     assert report["linker"]["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
     assert len(report["linker"]["package_objects"]) == 1

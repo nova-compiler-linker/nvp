@@ -35,6 +35,8 @@
   传入工具、SDK、Runtime interface 和输出路径必须显式指定。仅在工具成功且最终文件
   非空后记录链接成功及 SHA-256。支持 NVC 提供的 build directory、link cache、map、
   trace 参数。Native 依赖目前因缺少 native ABI contract 生成而明确拒绝。
+- Workspace root 默认链接自身；可通过 `--workspace-member <name>` 选择成员作为
+  executable target，该成员的传递 Nova 依赖会绑定并传递给 NVC/NVLD。
 - 原生包 `.novai` 检查现具备注释/字符串感知的词法切分和受限声明结构校验，拒绝未知
   顶层声明、函数体、实例字段初值、async 和非法构造入口；检查实例引用字段与静态值字段，
   检查 `.novai` 扩展名、别名循环，并对本接口内的简单别名做展开。还不等同于 NVC 完整类型检查。记录 compiler、standard、
@@ -79,6 +81,11 @@
 
 ```sh
 python3 -m unittest discover -s tests -p 'test_nvp.py' -v
-ctest --test-dir build -R '^nvp.unit$' --output-on-failure
+ctest --test-dir build/clang-debug -R '^nvp.unit$' --output-on-failure
 git diff --check
 ```
+
+本轮使用 Clang 配合 GCC 15.2.0 的系统头文件与运行库配置完成构建；未使用 GCC 16。
+完整 CTest 结果为 23/23 通过，其中包含 `nvp.unit` 与真实 NVC CLI 的包管理器
+交接测试。交接测试中的 backend、NVLD binder 和 linker 是明确标注的测试替身；本机
+没有可用的正式 NVLD/backend 工具，因此真实目标文件生成和最终链接尚未验收。

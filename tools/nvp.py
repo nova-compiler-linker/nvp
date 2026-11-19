@@ -1566,7 +1566,8 @@ def compile_native_graph(graph: ResolvedGraph, build_root: Path, target: str, ab
 
 def compile_link_dependencies(graph: ResolvedGraph, build_root: Path, target: str,
                              nvc: str, backend: str, binder: str,
-                             runtime_interface: str) -> list[Path]:
+                             runtime_interface: str,
+                             link_root: Package | None = None) -> list[Path]:
     """Compile and ABI-bind Nova dependencies for the compiler executable pipeline."""
     target_root = build_root / target
     ensure_no_symlink_components(graph.root.root, target_root)
@@ -1574,7 +1575,8 @@ def compile_link_dependencies(graph: ResolvedGraph, build_root: Path, target: st
     tool_metadata = {tool: _tool_metadata(tool) for tool in (nvc, backend, binder)}
     result: list[Path] = []
     bridge = Path(__file__).resolve().parent / "backend_bridge.py"
-    for package in graph.dependency_order(graph.root):
+    link_root = link_root or graph.root
+    for package in graph.dependency_order(link_root):
         if package.kind != "nova":
             raise fail("NVP-E-LINKER", f"cannot bind non-Nova dependency {package.identity}")
         _verify_package_snapshot(package)
@@ -1736,6 +1738,15 @@ def _tool_metadata(executable: str) -> dict[str, Any]:
     digest = sha256_file(path) if path.is_file() else None
     return {"path": str(path), "sha256": digest,
             "version": _tool_version([executable, "--version"])}
+
+
+def _select_workspace_package(graph: ResolvedGraph, name: str | None) -> Package:
+    if not name or name == graph.root.name:
+        return graph.root
+    package = graph.packages.get(name)
+    if not package or package.source_type != "workspace" or package is graph.root:
+        raise fail("NVP-E-WORKSPACE", f"'{name}' is not a workspace member")
+    return package
 
 
 def _link_input(name: str, output: Path, manifest: Path,
@@ -1914,7 +1925,15 @@ def command_update(args: argparse.Namespace) -> int:
 
 def command_build(args: argparse.Namespace) -> int:
     graph, root = resolve_from_args(args)
-    native_packages = [package for package in graph.ordered() if package.kind == "native"]
+    if getattr(args, "workspace_member", None) and not args.link:
+        raise fail("NVP-E-WORKSPACE", "--workspace-member currently selects an executable target and requires --link")
+    target_package = _select_workspace_package(graph, getattr(args, "workspace_member", None))
+    link_packages = graph.dependency_order(target_package) + [target_package]
+    native_packages = ([package for package in graph.build_order() if package.kind == "native"]
+                       if not args.link else [package for package in link_packages
+                                              if package.kind == "native"])
+    if args.link and native_packages:
+        raise fail("NVP-E-LINKER", "native packages need a verified Native ABI contract before linking")
     if native_packages and not args.allow_native:
         raise fail("NVP-E-NATIVE", "native compilation requires explicit --allow-native")
     if any(package.native_compiler == "cc" for package in native_packages) and not args.native_cc:
@@ -1953,22 +1972,20 @@ def command_build(args: argparse.Namespace) -> int:
             raise fail("NVP-E-LINKER", "--link requires explicit NVLD tools, SDK and Runtime interface")
         if not args.entrypoint:
             raise fail("NVP-E-LINKER", "--link requires explicit --entrypoint")
-        if any(package.kind == "native" for package in graph.packages.values()):
-            raise fail("NVP-E-LINKER", "native packages need a verified Nova ABI binding before linking")
         dependency_objects = compile_link_dependencies(
             graph, build_root, args.target, args.nvc, args.backend,
-            args.nvld_object_bind, args.runtime_interface)
-        _verify_package_snapshot(graph.root)
+            args.nvld_object_bind, args.runtime_interface, target_package)
+        _verify_package_snapshot(target_package)
         toolchain = {
             "backend": _tool_metadata(args.backend),
             "nvld_object_bind": _tool_metadata(args.nvld_object_bind),
             "nvld_compiler_link": _tool_metadata(args.nvld_compiler_link),
         }
-        output = canonical(Path(args.output or (root / graph.root.name)))
+        output = canonical(Path(args.output or (root / target_package.name)))
         command = [args.nvc, "--emit=exe", "--target", args.target,
-                   "--package", graph.root.name,
-                   "--abi-package-origin", "local:" + graph.root.name,
-                   "--abi-package-version", graph.root.version,
+                   "--package", target_package.name,
+                   "--abi-package-origin", "local:" + target_package.name,
+                   "--abi-package-version", target_package.version,
                    "--backend", args.backend,
                    "--nvld-object-bind", args.nvld_object_bind,
                    "--nvld-compiler-link", args.nvld_compiler_link,
@@ -1984,14 +2001,15 @@ def command_build(args: argparse.Namespace) -> int:
             command.extend(("--link-trace", args.link_trace))
         for object_file in dependency_objects:
             command.extend(("--link-package", str(object_file)))
-        command.extend(str(path) for path in graph.root.modules())
+        command.extend(str(path) for path in target_package.modules())
         result = subprocess.run(command, check=False, stdin=subprocess.DEVNULL)
         if result.returncode:
             raise fail("NVP-E-LINKER", f"nvc/NVLD executable pipeline failed with exit {result.returncode}")
         if not output.is_file() or output.stat().st_size == 0:
             raise fail("NVP-E-LINKER", "linker reported success without producing the executable")
         plan_data = json.loads(plan.read_text(encoding="utf-8"))
-        plan_data["linker"] = {"status": "succeeded", "output": str(output),
+        plan_data["linker"] = {"status": "succeeded", "root_package": target_package.name,
+                          "output": str(output),
                           "sha256": sha256_file(output), "toolchain": toolchain,
                           "package_objects": [{"path": str(path), "sha256": sha256_file(path)}
                                               for path in dependency_objects]}
@@ -2013,7 +2031,8 @@ def command_run(args: argparse.Namespace) -> int:
     if result:
         return result
     root = canonical(Path(args.manifest).parent if args.manifest else Path.cwd())
-    package = load_package(root)
+    graph, _ = resolve_from_args(args)
+    package = _select_workspace_package(graph, getattr(args, "workspace_member", None))
     executable = canonical(Path(args.output) if args.output else root / package.name)
     report_path = root / ".nvp" / "build" / args.target / "nvp-build.json"
     try:
@@ -2119,6 +2138,8 @@ def parser() -> argparse.ArgumentParser:
         item.add_argument("--sdk", default=None)
         item.add_argument("--runtime-interface", default=None)
         item.add_argument("--output", default=None)
+        item.add_argument("--workspace-member", default=None,
+                          help="select a workspace member executable target (requires --link)")
         item.add_argument("--build-directory", default=None)
         item.add_argument("--link-cache-directory", default=None)
         item.add_argument("--link-map", default=None)
