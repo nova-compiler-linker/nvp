@@ -51,6 +51,9 @@
 - Python 回归由 CTest `nvp.unit` 注册。
 - CTest `compiler.nvp-toolchain` 使用真实 NVC CLI 和明确标注的 backend/NVLD 替身，
   验证 NVP→NVC executable 参数、ABI 声明交接与构建报告；不替代真实 NVLD 链接验收。
+- 配置 `NVC_BACKEND_SOURCE_DIR` 启用 LLVM 18 backend 时，CTest 额外注册
+  `compiler.nvp-real-backend`：真实 NVP/NVC/backend 生成并检查 ELF 对象，再用明确标注的
+  NVLD 替身验证最终参数和版本报告；不声称替身产物是真实可执行文件。
 
 ## 未实现
 
