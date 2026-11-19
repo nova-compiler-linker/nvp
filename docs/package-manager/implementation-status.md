@@ -1,7 +1,7 @@
 # `nvp` 实现状态
 
-本文记录 `nova-package-manager` 分支实际交付的包管理器能力。设计文档中未实现
-的网络服务、生产 ABI 或 linker 能力仍以未实现处理。
+本文记录 `nova-package-manager` 分支实际交付的包管理器能力。NVP 调用 linker 工具，
+但不实现链接算法；依赖外部安全策略或暂缺工具接口的能力仍标为未实现。
 
 ## 已实现
 
@@ -41,6 +41,8 @@
 - 原生 C/C++ 目标文件可通过 `build --allow-native` 编译，且必须显式传入
   `--native-cc`/`--native-cxx`；只执行固定参数的编译器命令，不运行包脚本、不链接。
   编译器依赖扫描纳入系统/项目头文件摘要；原生对象也有校验过的内容缓存。
+- `nvp run` 要求本次 NVC/NVLD build 成功，并校验报告中的产物摘要后才运行程序；
+  参数通过 argv 传递，不经 shell。
 - Python 回归由 CTest `nvp.unit` 注册。
 
 ## 未实现
@@ -56,9 +58,8 @@
   不是沙箱；不可信 native 源仍需在隔离构建环境中运行。
 - `.novai` 与 NVC 共用的完整规范语法解析、类型与别名展开、引用字段和静态字段值类型校验。
 - `nvp publish`、正式跨工具 lock/index 格式兼容保证。
-- `nvp run` 已实现：要求本次 NVC/NVLD build 成功，验证构建报告与可执行文件摘要一致后才启动目标程序；参数通过 argv 传递，不经 shell。
 - NVP 不实现 `nvld`、ELF 符号解析/重定位；真实 executable pipeline 通过显式 NVC/NVLD
-  工具接入，但依赖包端到端链接尚未交付。
+  工具接入；native 依赖端到端链接尚未交付。
 
 ## 交付边界
 
