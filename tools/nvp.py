@@ -1116,13 +1116,15 @@ def resolve_git(project_root: Path, dependency: Dependency, target: str, abi: st
 
 class Resolver:
     def __init__(self, root: Path, target: str, abi: str, offline: bool = False,
-                 locked: bool = False, allow_network: bool = False):
+                 locked: bool = False, allow_network: bool = False,
+                 update_packages: set[str] | None = None):
         self.root = canonical(root)
         self.target = target
         self.abi = abi
         self.offline = offline
         self.locked = locked
         self.allow_network = allow_network
+        self.update_packages = update_packages
         self.locked_packages: dict[str, dict[str, Any]] = {}
         self.packages: dict[str, Package] = {}
         self.visiting: list[str] = []
@@ -1136,7 +1138,7 @@ class Resolver:
         if self.abi != SUPPORTED_ABI:
             raise fail("NVP-E-RESOLVE", f"unsupported ABI profile '{self.abi}'")
         root = load_package(self.root)
-        if self.locked:
+        if self.locked or self.update_packages is not None:
             lock_path = self.root / "nvp.lock"
             if not lock_path.is_file():
                 raise fail("NVP-E-LOCK", f"lock file not found: {lock_path}")
@@ -1176,7 +1178,7 @@ class Resolver:
             if member.build_target not in (None, self.target) or member.build_abi not in (None, self.abi):
                 raise fail("NVP-E-RESOLVE", f"{member.identity} target/ABI does not match selected target/ABI")
             self._visit(member)
-            if self.locked:
+            if self.locked or self.update_packages is not None:
                 entry = self.locked_packages.get(member.name)
                 if (not entry or entry.get("version") != member.version
                         or entry.get("source") != member.source_reference
@@ -1214,7 +1216,11 @@ class Resolver:
             registry_digest = None
             git_revision = None
             if dep.path is None:
-                locked_entry = self.locked_packages.get(dep.name) if self.locked else None
+                pin_dependency = (self.locked or
+                                  (self.update_packages is not None
+                                   and dep.name not in self.update_packages
+                                   and dep.name in self.locked_packages))
+                locked_entry = self.locked_packages.get(dep.name) if pin_dependency else None
                 if dep.source == "registry":
                     child_root, registry_digest = resolve_registry(
                         self.root, dep, self.target, self.abi, self.offline, locked_entry)
@@ -1250,7 +1256,11 @@ class Resolver:
             else:
                 child.source_reference = "path:" + Path(
                     os.path.relpath(child.root, package.root)).as_posix()
-            if self.locked:
+            pin_dependency = (self.locked or
+                              (self.update_packages is not None
+                               and child.name not in self.update_packages
+                               and child.name in self.locked_packages))
+            if pin_dependency:
                 locked_entry = self.locked_packages.get(child.name)
                 if (not locked_entry or locked_entry.get("source") != child.source_reference
                         or locked_entry.get("source_type") != child.source_type
@@ -1264,7 +1274,7 @@ class Resolver:
                 raise fail("NVP-E-RESOLVE",
                            f"{package.identity} requires {dep.name} {dep.version}, "
                            f"found {child.version}")
-            if self.locked:
+            if pin_dependency:
                 locked_entry = self.locked_packages.get(child.name)
                 if not locked_entry or locked_entry.get("version") != child.version:
                     raise fail("NVP-E-LOCK", f"{child.identity} is not selected by nvp.lock")
@@ -1935,7 +1945,21 @@ def mutate_dependencies(args: argparse.Namespace, remove: bool = False) -> int:
 
 
 def command_update(args: argparse.Namespace) -> int:
-    graph, root = resolve_from_args(args)
+    if not args.packages:
+        graph, root = resolve_from_args(args)
+    else:
+        root = canonical(Path(args.manifest).parent if args.manifest else Path.cwd())
+        current = Resolver(root, args.target, args.abi, args.offline, True,
+                           args.allow_network).resolve()
+        requested = set(args.packages)
+        for name in sorted(requested):
+            package = current.packages.get(name)
+            if not package:
+                raise fail("NVP-E-RESOLVE", f"cannot update unknown package '{name}'")
+            if package.source_type != "registry":
+                raise fail("NVP-E-RESOLVE", f"cannot update pinned {package.source_type} package '{name}'")
+        graph = Resolver(root, args.target, args.abi, args.offline, False,
+                         args.allow_network, requested).resolve()
     write_atomic(root / "nvp.lock", lock_text(graph, args.target, args.abi))
     print(root / "nvp.lock")
     return 0
@@ -2149,6 +2173,7 @@ def parser() -> argparse.ArgumentParser:
     remove.add_argument("name")
     remove.set_defaults(function=lambda args: mutate_dependencies(args, remove=True))
     update = sub.add_parser("update", parents=[common])
+    update.add_argument("packages", nargs="*")
     update.set_defaults(function=command_update)
     def add_build_options(item: argparse.ArgumentParser) -> None:
         item.add_argument("--locked", action="store_true")

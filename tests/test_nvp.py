@@ -6,6 +6,7 @@ import shutil
 import tarfile
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from tools.nvp import load_package, satisfies, version_key
@@ -79,6 +80,66 @@ class NvpTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((root / "nvp.lock").is_file())
             self.assertIn(str(root / "nvp.lock"), result.stdout)
+
+    def test_update_can_select_registry_packages_and_preserves_other_versions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            registry = root / "registry"
+            archives = registry / "archives"
+            archives.mkdir(parents=True)
+            candidates = {"alpha": [], "beta": []}
+
+            def add_candidate(name, version):
+                package_root = registry / "work" / f"{name}-{version}"
+                self.make_package(package_root, name, version)
+                archive = archives / f"{name}-{version}.tar.gz"
+                with tarfile.open(archive, "w:gz") as stream:
+                    for path in sorted(package_root.rglob("*")):
+                        if path.is_file():
+                            stream.add(path, arcname=path.relative_to(package_root))
+                candidates[name].append({
+                    "version": version,
+                    "archive": f"archives/{archive.name}",
+                    "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+                    "target": "x86_64-unknown-linux-gnu",
+                    "abi": "nova-runtime-v1",
+                    "kind": "nova",
+                })
+
+            add_candidate("alpha", "1.0.0")
+            add_candidate("beta", "1.0.0")
+            index = registry / "index.json"
+
+            def write_index():
+                index.write_text(json.dumps({"format": 1, "packages": candidates},
+                                            sort_keys=True), encoding="utf-8")
+
+            write_index()
+            app = root / "app"
+            self.make_package(app, "app")
+            manifest = app / "nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                '\n[registries.default]\nindex = "../registry/index.json"\n'
+                '\n[dependencies]\nalpha = { version = "^1.0.0", registry = "default" }\n'
+                'beta = { version = "^1.0.0", registry = "default" }\n',
+                encoding="utf-8")
+            initial = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertEqual(initial.returncode, 0, initial.stderr)
+            add_candidate("alpha", "1.1.0")
+            add_candidate("beta", "1.1.0")
+            write_index()
+
+            updated = run_nvp("update", "alpha", "--manifest", str(manifest))
+            self.assertEqual(updated.returncode, 0, updated.stderr)
+            lock = tomllib.loads((app / "nvp.lock").read_text(encoding="utf-8"))
+            versions = {item["name"]: item["version"] for item in lock["package"]}
+            self.assertEqual(versions["alpha"], "1.1.0")
+            self.assertEqual(versions["beta"], "1.0.0")
+
+            before = (app / "nvp.lock").read_bytes()
+            unknown = run_nvp("update", "missing", "--manifest", str(manifest))
+            self.assertNotEqual(unknown.returncode, 0)
+            self.assertEqual((app / "nvp.lock").read_bytes(), before)
 
     def test_lockfile_is_relocatable_across_workspace_roots(self):
         with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:

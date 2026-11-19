@@ -6,8 +6,9 @@
 ## 已实现
 
 - Python 3.11+ 标准库实现 `tools/nvp.py` 和 `tools/nvp`。
-- `nvp init/up/resolve/list/tree/clean/build/add/remove/update/fetch`；`up`/`resolve` 和
-  `build` 支持 locked/frozen，frozen 不联网并且不得改写锁文件。
+- `nvp init/up/resolve/list/tree/clean/build/add/remove/update/fetch`；`update <package...>`
+  可选择性更新 registry 包并保留其他锁定版本；`up`/`resolve` 和 `build` 支持
+  locked/frozen，frozen 不联网并且不得改写锁文件。
 - 清单字段和类型校验、目标/ABI/edition 校验、稳定 TOML 锁文件；锁文件使用
   workspace 相对来源引用，可在不同 checkout 绝对路径下保持相同。
 - SemVer 2.0 核心与预发布优先级、预发布约束规则、零主版本 caret 范围、精确/比较/
