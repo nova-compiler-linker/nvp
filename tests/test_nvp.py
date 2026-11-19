@@ -117,6 +117,20 @@ class NvpTest(unittest.TestCase):
                                 .read_text(encoding="utf-8"))
             self.assertEqual(report["cache_misses"], ["app", "core"])
 
+    def test_workspace_rejects_escape_and_duplicate_member_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "workspace"
+            self.make_package(root, "app")
+            outside = Path(temporary) / "outside"
+            self.make_package(outside, "outside")
+            manifest = root / "nvp.toml"
+            base = manifest.read_text(encoding="utf-8")
+            for members in ('["../outside"]', '["packages/a", "packages/a"]'):
+                manifest.write_text(base + f'\n[workspace]\nmembers = {members}\n', encoding="utf-8")
+                result = run_nvp("resolve", "--manifest", str(manifest))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("NVP-E-MANIFEST", result.stderr)
+
     def test_locked_build_rejects_missing_lock(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
