@@ -89,5 +89,8 @@ git diff --check
 
 本轮使用 Clang 配合 GCC 15.2.0 的系统头文件与运行库配置完成构建；未使用 GCC 16。
 完整 CTest 结果为 23/23 通过，其中包含 `nvp.unit` 与真实 NVC CLI 的包管理器
-交接测试。交接测试中的 backend、NVLD binder 和 linker 是明确标注的测试替身；本机
-没有可用的正式 NVLD/backend 工具，因此真实目标文件生成和最终链接尚未验收。
+交接测试。另用 LLVM 18.1.8 构建了真实 backend，并经 NVP→NVC→backend 生成有效 ELF
+目标文件；无 NVLD 时 NVP 返回 4、报告 linker unavailable，且不生成可执行文件。
+交接测试中的 backend、NVLD binder 和 linker 是明确标注的替身。正式 NVLD binder/linker
+及 SDK/Runtime interface 尚不可用；backend 完整测试中的运行链接用例也因系统未安装
+`ld.lld` 而无法通过，因此真实 NVLD 最终链接仍未验收。
