@@ -501,6 +501,56 @@ def validate_native_interface(path: Path) -> None:
         raise fail("NVP-E-NATIVE", f"async declarations are forbidden in {path}")
 
     index = 0
+    aliases: dict[str, list[str]] = {}
+    scan = 0
+    while scan < len(tokens):
+        if tokens[scan] == "class":
+            scan += 1
+            while scan < len(tokens) and tokens[scan] != "{":
+                scan += 1
+            if scan < len(tokens):
+                depth = 1
+                scan += 1
+                while scan < len(tokens) and depth:
+                    if tokens[scan] == "{":
+                        depth += 1
+                    elif tokens[scan] == "}":
+                        depth -= 1
+                    scan += 1
+            continue
+        if tokens[scan] == "type" and scan + 2 < len(tokens) and tokens[scan + 2] == "=":
+            alias_name = tokens[scan + 1]
+            start = scan + 3
+            end = start
+            nesting = 0
+            while end < len(tokens):
+                if tokens[end] in ("[", "("):
+                    nesting += 1
+                elif tokens[end] in ("]", ")"):
+                    nesting -= 1
+                elif tokens[end] == ";" and nesting == 0:
+                    break
+                end += 1
+            if end < len(tokens):
+                aliases[alias_name] = tokens[start:end]
+                scan = end + 1
+                continue
+        scan += 1
+
+    def expand_type(type_tokens: list[str], seen: frozenset[str] = frozenset()) -> list[str]:
+        if not type_tokens:
+            return []
+        if type_tokens[0] == "const":
+            type_tokens = type_tokens[1:]
+        if type_tokens and type_tokens[0] == "&":
+            return ["&", *expand_type(type_tokens[1:], seen)]
+        if len(type_tokens) == 1 and type_tokens[0] in aliases:
+            name = type_tokens[0]
+            if name in seen:
+                raise fail("NVP-E-NATIVE", f"cyclic type alias '{name}' in {path}")
+            return expand_type(aliases[name], seen | {name})
+        return type_tokens
+
     def error(message: str) -> NvpError:
         return fail("NVP-E-NATIVE", f"{message} in {path} near token {index + 1}")
 
@@ -598,7 +648,15 @@ def validate_native_interface(path: Path) -> None:
                 if index >= len(tokens) or tokens[index] != ":":
                     raise error("field needs a type")
                 index += 1
+                type_start = index
                 statement(False)
+                field_type = expand_type(tokens[type_start:index - 1])
+                if not field_type:
+                    raise error("field type is empty")
+                if static and field_type not in (["bool"], ["char"], ["int"], ["float"]):
+                    raise error("static fields must have a value type bool, char, int, or float")
+                if not static and field_type[0] == "&":
+                    raise error("instance fields cannot have reference types")
             if index >= len(tokens):
                 raise error("access group is not closed")
             index += 1

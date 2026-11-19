@@ -686,7 +686,9 @@ class NvpTest(unittest.TestCase):
             invalid = ("garbage;", "async function work();",
                        "function work() { return 1; }",
                        "class C { public { function f() { } } }",
-                       "class C { public { override function __constructor__(); } }")
+                       "class C { public { override function __constructor__(); } }",
+                       "type Ref = &int; class C { public { value: Ref; } }",
+                       "class C { public { static title: string; } }")
             for number, contents in enumerate(invalid):
                 self.make_package(root / str(number), "native_pkg")
                 package = root / str(number)
@@ -705,7 +707,7 @@ class NvpTest(unittest.TestCase):
                 '// async function bad() { }\n'
                 'function work(value: string) -> string;\n'
                 'class C <- public Base { public { value: int; override function run(x: int) -> int; '
-                'function __constructor__(x: int); static count: int; } }\n'
+                'function __constructor__(x: int); static count: int; static total: Count; } }\n'
                 'type Count = int;\nconst Limit: int = 42;\n',
                 encoding="utf-8")
             (root / "native.cpp").write_text("", encoding="utf-8")

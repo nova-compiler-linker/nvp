@@ -36,8 +36,9 @@
   非空后记录链接成功及 SHA-256。支持 NVC 提供的 build directory、link cache、map、
   trace 参数。Native 依赖目前因缺少 native ABI contract 生成而明确拒绝。
 - 原生包 `.novai` 检查现具备注释/字符串感知的词法切分和受限声明结构校验，拒绝未知
-  顶层声明、函数体、实例字段初值、async 和非法构造入口；并记录 compiler、standard、
-  target、ABI、接口与源文件摘要。它仍不执行 Nova 类型检查或别名展开。
+  顶层声明、函数体、实例字段初值、async 和非法构造入口；检查实例引用字段与静态值字段，
+  并对本接口内的简单别名做展开。还不等同于 NVC 完整类型检查。记录 compiler、standard、
+  target、ABI、接口与源文件摘要。
 - 原生 C/C++ 目标文件可通过 `build --allow-native` 编译，且必须显式传入
   `--native-cc`/`--native-cxx`；只执行固定参数的编译器命令，不运行包脚本、不链接。
   编译器依赖扫描纳入系统/项目头文件摘要；原生对象也有校验过的内容缓存。
@@ -53,10 +54,10 @@
   的本地 index；没有伪装成远程能力。
 - Git commit 签名验证和远程来源身份策略；当前 HTTPS Git 只保证 commit/hash 固定，
   使用前仍须由项目维护者信任来源。
-- `.novai` 的完整 Nova 语法、类型和别名展开校验；目前的有限结构检查不能替代编译器。
+- `.novai` 与 NVC 共用的完整 Nova 语法、名称解析、类型和完整别名展开校验；当前校验器
+  只处理受限接口结构和简单本地别名，不能替代编译器。
 - 原生编译的 OS 级沙箱隔离和 ABI 自动推断。显式 `--allow-native` 是授权开关，
   不是沙箱；不可信 native 源仍需在隔离构建环境中运行。
-- `.novai` 与 NVC 共用的完整规范语法解析、类型与别名展开、引用字段和静态字段值类型校验。
 - `nvp publish`、正式跨工具 lock/index 格式兼容保证。
 - NVP 不实现 `nvld`、ELF 符号解析/重定位；真实 executable pipeline 通过显式 NVC/NVLD
   工具接入；native 依赖端到端链接尚未交付。
