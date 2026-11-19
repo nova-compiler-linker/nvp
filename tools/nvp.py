@@ -239,7 +239,7 @@ class Package:
     native_include_dirs: list[Path] = field(default_factory=list)
     git_revision: str | None = None
     workspace_members: list[str] = field(default_factory=list)
-    workspace_default_members: list[str] = field(default_factory=list)
+    workspace_default_members: list[str] | None = None
 
     @property
     def source_digest(self) -> str:
@@ -451,8 +451,9 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
         raise fail("NVP-E-MANIFEST", "[workspace] must be a table")
     _check_keys(workspace, {"members", "default_members"}, "[workspace]")
     members = workspace.get("members", [])
-    defaults = workspace.get("default_members", members)
-    for label, values in (("members", members), ("default_members", defaults)):
+    defaults = workspace.get("default_members")
+    validated_defaults = members if defaults is None else defaults
+    for label, values in (("members", members), ("default_members", validated_defaults)):
         if (not isinstance(values, list) or any(not isinstance(item, str) or not item
                                                 for item in values)):
             raise fail("NVP-E-MANIFEST", f"workspace.{label} must be an array of relative package paths")
@@ -465,7 +466,7 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
             if (not under(member_root, root) or member_root == root
                     or not (member_root / "nvp.toml").is_file()):
                 raise fail("NVP-E-MANIFEST", f"workspace member is missing or escapes workspace: {item}")
-    if not set(defaults).issubset(members):
+    if not set(validated_defaults).issubset(members):
         raise fail("NVP-E-MANIFEST", "workspace.default_members must be a subset of workspace.members")
     return Package(root, name, version, edition, kind, manifest_digest, deps, target,
                    interface, native_compiler, native_standard,
@@ -473,7 +474,7 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
                    native_sources=sorted(native_sources),
                    native_include_dirs=sorted(native_include_dirs),
                    workspace_members=list(members),
-                   workspace_default_members=list(defaults))
+                   workspace_default_members=(list(defaults) if defaults is not None else None))
 
 
 def validate_native_interface(path: Path) -> None:
@@ -974,7 +975,8 @@ class Resolver:
                         or entry.get("manifest_sha256") != member.manifest_digest
                         or entry.get("source_sha256") != member.source_digest):
                     raise fail("NVP-E-LOCK", f"workspace member drift for {member.identity}")
-        selected_names = root.workspace_default_members or root.workspace_members
+        selected_names = (root.workspace_members if root.workspace_default_members is None
+                          else root.workspace_default_members)
         self.workspace_build_roots = [root.name]
         for relative in selected_names:
             selected = load_package(root.root / relative)
