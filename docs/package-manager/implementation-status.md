@@ -26,7 +26,11 @@
 - 显式收集 Nova 模块并编排 `nvc` 生成 IR/manifest；显式提供 backend 时可调用
   `backend_bridge.py` 生成 `.o`。
 - `nvp-build.json` 记录工具身份、清单/锁摘要、依赖图、目标/ABI/Runtime profile、缓存
-  命中和产物摘要；linker 缺失时返回非零，不生成可执行文件。
+  命中和产物摘要；未请求链接时 linker 明确 unavailable，不生成可执行文件。
+- 显式 `build --link` 可将无 Nova/native 依赖的根包交给 `nvc --emit=exe`，传入
+  backend、NVLD object binder/linker、SDK、Runtime interface 和输出路径；仅在工具
+  成功且最终文件非空后记录链接成功及 SHA-256。支持 NVC 提供的 build directory、
+  link cache、map、trace 参数。依赖图链接仍会明确拒绝，避免传入缺少 ABI 绑定的对象。
 - 原生包有 `.novai` 有限结构检查，并记录 compiler、standard、target、ABI、接口与源文件摘要。
 - 原生 C/C++ 目标文件可通过 `build --allow-native` 编译，且必须显式传入
   `--native-cc`/`--native-cxx`；只执行固定参数的编译器命令，不运行包脚本、不链接。
@@ -35,6 +39,9 @@
 
 ## 未实现
 
+- NVP 对 Nova/native 依赖的 ABI declaration 生成、对象绑定与最终链接。NVC/NVLD
+  的 package-object 接口已存在，但 NVP 尚未完整驱动依赖包声明/绑定链路。
+- workspace 多成员选择、默认成员构建和统一锁策略。
 - 远程 registry 下载、认证、签名验证、信任根和发布协议。当前 registry 仅为显式配置
   的本地 index；没有伪装成远程能力。
 - Git commit 签名验证和远程来源身份策略；当前 HTTPS Git 只保证 commit/hash 固定，
@@ -42,14 +49,19 @@
 - `.novai` 的完整 Nova 语法、类型和别名展开校验；目前的有限结构检查不能替代编译器。
 - 原生编译的 OS 级沙箱隔离和 ABI 自动推断。显式 `--allow-native` 是授权开关，
   不是沙箱；不可信 native 源仍需在隔离构建环境中运行。
+- `.novai` 完整语法、类型、别名展开、引用字段和静态字段类型校验。
 - `nvp run`、`publish`、正式跨工具 lock/index 格式兼容保证。
-- `nvld`、ELF 符号解析/重定位、Runtime 链接和最终可执行程序。
+- NVP 不实现 `nvld`、ELF 符号解析/重定位；真实 executable pipeline 通过显式 NVC/NVLD
+  工具接入，但依赖包端到端链接尚未交付。
 
 ## 交付边界
 
-`nvp build` 交付通过现有工具生成并摘要核验的 IR、manifest、可选 `.o` 和构建报告。
-当前首版只接受 `x86_64-unknown-linux-gnu` 与 `nova-runtime-v1`。无论是否生成 `.o`，
-正式 linker 都标记为 unavailable；本工具不做最终链接，也不声明可执行程序构建成功。
+`nvp build` 默认交付校验过的 IR、manifest、可选 `.o` 和构建报告，不伪造最终产物。
+对无依赖根包，用户可显式提供完整工具链参数使用 `--link` 调用 NVC/NVLD；NVP 不执行
+链接算法。带 Nova/native 依赖时当前拒绝 NVP 链接，因为 ABI 声明生成和对象绑定尚未接通。
+只支持 `x86_64-unknown-linux-gnu` 与 `nova-runtime-v1`。
+
+详见[《NVP 使用与交付说明》](使用手册.md)。
 
 ## 验证
 

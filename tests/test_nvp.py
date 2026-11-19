@@ -123,6 +123,51 @@ class NvpTest(unittest.TestCase):
             self.assertTrue(payload["manifest_sha256"])
             self.assertTrue(payload["lock_sha256"])
             self.assertEqual(payload["dependency_graph"], {"app": []})
+
+    def test_explicit_link_pipeline_records_verified_executable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            nvc = root / "nvc-stub"
+            nvc.write_text("#!/usr/bin/env python3\nimport pathlib,sys\n"
+                           "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
+                           "out=pathlib.Path(sys.argv[sys.argv.index('-o')+1]); out.write_bytes(b'ELF-test')\n",
+                           encoding="utf-8")
+            nvc.chmod(0o755)
+            tools = []
+            for name in ("backend", "binder", "nvld"):
+                tool = root / name
+                tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
+                tool.chmod(0o755)
+                tools.append(tool)
+            sdk = root / "sdk.json"
+            runtime = root / "runtime.json"
+            sdk.write_text("{}", encoding="utf-8")
+            runtime.write_text("{}", encoding="utf-8")
+            output = root / "app"
+            result = run_nvp("build", "--manifest", str(root / "nvp.toml"),
+                             "--link", "--entrypoint", "--nvc", str(nvc),
+                             "--backend", str(tools[0]), "--nvld-object-bind", str(tools[1]),
+                             "--nvld-compiler-link", str(tools[2]), "--sdk", str(sdk),
+                             "--runtime-interface", str(runtime), "--output", str(output))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.read_bytes(), b"ELF-test")
+            report = json.loads((root / ".nvp/build/x86_64-unknown-linux-gnu/nvp-build.json")
+                                .read_text(encoding="utf-8"))
+            self.assertEqual(report["linker"]["status"], "succeeded")
+            self.assertEqual(report["linker"]["sha256"], hashlib.sha256(b"ELF-test").hexdigest())
+
+    def test_explicit_link_pipeline_rejects_unbound_dependencies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root / "dep", "dep")
+            self.make_package(root / "app", "app", dependency=("dep", "../dep"))
+            result = run_nvp("build", "--manifest", str(root / "app/nvp.toml"), "--link",
+                             "--entrypoint", "--nvc", "/bin/true", "--backend", "/bin/true",
+                             "--nvld-object-bind", "/bin/true", "--nvld-compiler-link", "/bin/true",
+                             "--sdk", str(root / "sdk.json"), "--runtime-interface", str(root / "runtime.json"))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("dependency ABI declaration binding", result.stderr)
             self.assertFalse((root / ".nvp" / "build" / "x86_64-unknown-linux-gnu" / "app").exists())
 
     def test_cycle_is_rejected_at_package_layer(self):

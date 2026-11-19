@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nova package manager: deterministic local resolution and linker-free builds."""
+"""Nova package manager: deterministic resolution, builds, and toolchain orchestration."""
 
 from __future__ import annotations
 
@@ -1611,7 +1611,7 @@ def command_build(args: argparse.Namespace) -> int:
                       manifest_digest, lock_digest)
     if args.backend and not args.nvc:
         raise fail("NVP-E-COMPILE", "--backend requires --nvc")
-    if args.nvc:
+    if args.nvc and not args.link:
         compile_graph(
             graph, build_root, args.target, args.abi, args.nvc, args.entrypoint,
             args.backend, Path(__file__).resolve().parent / "backend_bridge.py",
@@ -1620,13 +1620,62 @@ def command_build(args: argparse.Namespace) -> int:
     if native_packages:
         compile_native_graph(graph, build_root, args.target, args.abi,
                              args.native_cc, args.native_cxx, plan)
+    if args.link:
+        if not args.nvc or not args.backend:
+            raise fail("NVP-E-LINKER", "--link requires --nvc and --backend")
+        required = (args.nvld_object_bind, args.nvld_compiler_link,
+                    args.sdk, args.runtime_interface)
+        if any(not item for item in required):
+            raise fail("NVP-E-LINKER", "--link requires explicit NVLD tools, SDK and Runtime interface")
+        if not args.entrypoint:
+            raise fail("NVP-E-LINKER", "--link requires explicit --entrypoint")
+        if any(package.kind == "native" for package in graph.packages.values()):
+            raise fail("NVP-E-LINKER", "native packages need a verified Nova ABI binding before linking")
+        if any(package is not graph.root for package in graph.ordered()):
+            raise fail("NVP-E-LINKER", "dependency ABI declaration binding is not yet available")
+        _verify_package_snapshot(graph.root)
+        toolchain = {
+            "backend": _tool_metadata(args.backend),
+            "nvld_object_bind": _tool_metadata(args.nvld_object_bind),
+            "nvld_compiler_link": _tool_metadata(args.nvld_compiler_link),
+        }
+        output = canonical(Path(args.output or (root / graph.root.name)))
+        command = [args.nvc, "--emit=exe", "--target", args.target,
+                   "--package", graph.root.name,
+                   "--abi-package-origin", "local:" + graph.root.name,
+                   "--abi-package-version", graph.root.version,
+                   "--backend", args.backend,
+                   "--nvld-object-bind", args.nvld_object_bind,
+                   "--nvld-compiler-link", args.nvld_compiler_link,
+                   "--sdk", args.sdk, "--runtime-interface", args.runtime_interface,
+                   "-o", str(output)]
+        if args.build_directory:
+            command.extend(("--build-directory", args.build_directory))
+        if args.link_cache_directory:
+            command.extend(("--link-cache-directory", args.link_cache_directory))
+        if args.link_map:
+            command.extend(("--link-map", args.link_map))
+        if args.link_trace:
+            command.extend(("--link-trace", args.link_trace))
+        command.extend(str(path) for path in graph.root.modules())
+        result = subprocess.run(command, check=False, stdin=subprocess.DEVNULL)
+        if result.returncode:
+            raise fail("NVP-E-LINKER", f"nvc/NVLD executable pipeline failed with exit {result.returncode}")
+        if not output.is_file() or output.stat().st_size == 0:
+            raise fail("NVP-E-LINKER", "linker reported success without producing the executable")
+        plan_data = json.loads(plan.read_text(encoding="utf-8"))
+        plan_data["linker"] = {"status": "succeeded", "output": str(output),
+                          "sha256": sha256_file(output), "toolchain": toolchain}
+        write_atomic(build_root / args.target / "nvp-build.json",
+                     json.dumps(plan_data, indent=2, ensure_ascii=False) + "\n")
+        print(build_root / args.target / "nvp-build.json")
+        return 0
     print(plan)
     if not args.allow_dev_link:
-        print("nvp: prepared artifacts; nvld is not implemented, no executable was produced",
+        print("nvp: prepared artifacts; linker options were not provided, no executable was produced",
               file=sys.stderr)
         return 4
-    raise fail("NVP-E-LINKER-UNAVAILABLE",
-               "development linker adapter is not implemented in this first version")
+    raise fail("NVP-E-LINKER-UNAVAILABLE", "use --link with explicit compiler, NVLD and SDK inputs")
 
 
 def command_list(args: argparse.Namespace) -> int:
@@ -1712,6 +1761,16 @@ def parser() -> argparse.ArgumentParser:
                        help="compile declared native sources with explicit compilers")
     build.add_argument("--native-cc", default=None)
     build.add_argument("--native-cxx", default=None)
+    build.add_argument("--link", action="store_true", help="link the root package using explicit NVLD tools")
+    build.add_argument("--nvld-object-bind", default=None)
+    build.add_argument("--nvld-compiler-link", default=None)
+    build.add_argument("--sdk", default=None)
+    build.add_argument("--runtime-interface", default=None)
+    build.add_argument("--output", default=None)
+    build.add_argument("--build-directory", default=None)
+    build.add_argument("--link-cache-directory", default=None)
+    build.add_argument("--link-map", default=None)
+    build.add_argument("--link-trace", default=None)
     build.add_argument("--allow-dev-link", action="store_true")
     build.set_defaults(function=command_build)
     clean = sub.add_parser("clean", parents=[common])
