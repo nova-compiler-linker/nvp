@@ -582,6 +582,9 @@ def validate_native_interface(path: Path) -> None:
                         raise error("const function is invalid")
                     if static and override:
                         raise error("static method cannot be override")
+                    if (override and index + 1 < len(tokens)
+                            and tokens[index + 1] == "__constructor__"):
+                        raise error("constructor cannot be override")
                     if (static and index + 1 < len(tokens)
                             and tokens[index + 1] == "__constructor__"):
                         raise error("constructor cannot be static")

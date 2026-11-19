@@ -685,7 +685,8 @@ class NvpTest(unittest.TestCase):
             root = Path(temporary)
             invalid = ("garbage;", "async function work();",
                        "function work() { return 1; }",
-                       "class C { public { function f() { } } }")
+                       "class C { public { function f() { } } }",
+                       "class C { public { override function __constructor__(); } }")
             for number, contents in enumerate(invalid):
                 self.make_package(root / str(number), "native_pkg")
                 package = root / str(number)
