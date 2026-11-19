@@ -71,6 +71,15 @@ class NvpTest(unittest.TestCase):
             self.assertIn('name = "dep"', lock)
             self.assertTrue(lock.startswith("lock_format = 2\n"))
 
+    def test_up_resolves_dependencies_and_writes_lock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            result = run_nvp("up", "--manifest", str(root / "nvp.toml"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / "nvp.lock").is_file())
+            self.assertIn(str(root / "nvp.lock"), result.stdout)
+
     def test_lockfile_is_relocatable_across_workspace_roots(self):
         with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:
             lock_texts = []
