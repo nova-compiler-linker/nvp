@@ -702,7 +702,11 @@ class NvpTest(unittest.TestCase):
             root = Path(temporary)
             self.make_package(root, "native_pkg")
             (root / "native.novai").write_text(
-                '// async function bad() { }\nfunction work(value: string) -> string;\n',
+                '// async function bad() { }\n'
+                'function work(value: string) -> string;\n'
+                'class C <- public Base { public { value: int; override function run(x: int) -> int; '
+                'function __constructor__(x: int); static count: int; } }\n'
+                'type Count = int;\nconst Limit: int = 42;\n',
                 encoding="utf-8")
             (root / "native.cpp").write_text("", encoding="utf-8")
             with (root / "nvp.toml").open("a", encoding="utf-8") as manifest:
