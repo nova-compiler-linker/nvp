@@ -342,6 +342,8 @@ def load_package(root: Path, expected_kind: str | None = None) -> Package:
         if is_absolute_reference(native["interface"]):
             raise fail("NVP-E-NATIVE", f"native interface path must be relative: {native['interface']}")
         interface = canonical(root / native["interface"])
+        if interface.suffix != ".novai":
+            raise fail("NVP-E-NATIVE", "native interface file must use the .novai extension")
         if not under(interface, root) or not interface.is_file():
             raise fail("NVP-E-SOURCE", f"native interface is outside package or missing: {interface}")
         validate_native_interface(interface)
@@ -550,6 +552,9 @@ def validate_native_interface(path: Path) -> None:
                 raise fail("NVP-E-NATIVE", f"cyclic type alias '{name}' in {path}")
             return expand_type(aliases[name], seen | {name})
         return type_tokens
+
+    for alias_name in aliases:
+        expand_type([alias_name])
 
     def error(message: str) -> NvpError:
         return fail("NVP-E-NATIVE", f"{message} in {path} near token {index + 1}")

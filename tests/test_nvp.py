@@ -688,7 +688,8 @@ class NvpTest(unittest.TestCase):
                        "class C { public { function f() { } } }",
                        "class C { public { override function __constructor__(); } }",
                        "type Ref = &int; class C { public { value: Ref; } }",
-                       "class C { public { static title: string; } }")
+                       "class C { public { static title: string; } }",
+                       "type A = B; type B = A;")
             for number, contents in enumerate(invalid):
                 self.make_package(root / str(number), "native_pkg")
                 package = root / str(number)
@@ -698,6 +699,17 @@ class NvpTest(unittest.TestCase):
                 result = run_nvp("resolve", "--manifest", str(package / "nvp.toml"))
                 self.assertNotEqual(result.returncode, 0, contents)
                 self.assertIn("NVP-E-NATIVE", result.stderr)
+
+    def test_native_interface_requires_novai_extension(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "native_pkg")
+            (root / "interface.nova").write_text("function work();\n", encoding="utf-8")
+            with (root / "nvp.toml").open("a", encoding="utf-8") as manifest:
+                manifest.write('\n[native]\ninterface = "interface.nova"\n')
+            result = run_nvp("resolve", "--manifest", str(root / "nvp.toml"))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(".novai extension", result.stderr)
 
     def test_native_interface_ignores_comments_and_string_contents(self):
         with tempfile.TemporaryDirectory() as temporary:

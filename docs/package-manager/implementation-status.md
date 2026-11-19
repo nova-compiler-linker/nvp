@@ -37,7 +37,7 @@
   trace 参数。Native 依赖目前因缺少 native ABI contract 生成而明确拒绝。
 - 原生包 `.novai` 检查现具备注释/字符串感知的词法切分和受限声明结构校验，拒绝未知
   顶层声明、函数体、实例字段初值、async 和非法构造入口；检查实例引用字段与静态值字段，
-  并对本接口内的简单别名做展开。还不等同于 NVC 完整类型检查。记录 compiler、standard、
+  检查 `.novai` 扩展名、别名循环，并对本接口内的简单别名做展开。还不等同于 NVC 完整类型检查。记录 compiler、standard、
   target、ABI、接口与源文件摘要。
 - 原生 C/C++ 目标文件可通过 `build --allow-native` 编译，且必须显式传入
   `--native-cc`/`--native-cxx`；只执行固定参数的编译器命令，不运行包脚本、不链接。
