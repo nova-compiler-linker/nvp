@@ -1,0 +1,60 @@
+"""Exercise NVP against the real NVC CLI and explicit NVLD test doubles."""
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+if os.name != "posix":
+    print("NVP/NVC subprocess integration requires POSIX")
+    raise SystemExit(0)
+
+repo = pathlib.Path(__file__).resolve().parents[2]
+nvc = pathlib.Path(sys.argv[1]).resolve()
+nvp = repo / "tools" / "nvp.py"
+
+with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
+    root = pathlib.Path(temporary)
+    source = root / "src" / "main.nova"
+    source.parent.mkdir()
+    source.write_text("function main() -> int { return 0; }\n", encoding="utf-8")
+    manifest = root / "nvp.toml"
+    manifest.write_text(
+        '[package]\nname = "app"\nversion = "1.0.0"\nedition = "nova-2"\n'
+        '[package.targets]\nmain = "src/main.nova"\n'
+        '[build]\ntarget = "x86_64-unknown-linux-gnu"\nabi = "nova-runtime-v1"\n',
+        encoding="utf-8")
+
+    def tool(name: str, body: str) -> pathlib.Path:
+        path = root / name
+        path.write_text("#!" + sys.executable + "\nimport pathlib,sys,json\na=sys.argv[1:]\n" + body,
+                        encoding="utf-8")
+        path.chmod(0o700)
+        return path
+
+    backend = tool("backend", "pathlib.Path(a[a.index('--output')+1]).write_bytes(b'OBJECT')\n")
+    binder = tool("binder", "assert a[:2]==['--declarations','--runtime-interface']\n"
+                  "decl=json.loads(pathlib.Path(a[4]).read_text())\n"
+                  "assert decl['schema']==1 and decl['package']['name']=='app'\n"
+                  "pathlib.Path(a[5]).write_bytes(pathlib.Path(a[3]).read_bytes())\n")
+    linker = tool("linker", "assert '--root-package' in a and '--application' in a\n"
+                  "pathlib.Path(a[a.index('--output')+1]).write_bytes(b'LINKED TEST IMAGE')\n")
+    sdk = root / "sdk.json"
+    runtime = root / "runtime-interface.json"
+    sdk.write_text("{}", encoding="utf-8")
+    runtime.write_text("{}", encoding="utf-8")
+    output = root / "app"
+    command = [sys.executable, str(nvp), "build", "--manifest", str(manifest),
+               "--link", "--entrypoint", "--nvc", str(nvc), "--backend", str(backend),
+               "--nvld-object-bind", str(binder), "--nvld-compiler-link", str(linker),
+               "--sdk", str(sdk), "--runtime-interface", str(runtime),
+               "--output", str(output)]
+    result = subprocess.run(command, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert output.read_bytes() == b"LINKED TEST IMAGE"
+    report_path = root / ".nvp" / "build" / "x86_64-unknown-linux-gnu" / "nvp-build.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["linker"]["status"] == "succeeded"
+    assert report["linker"]["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()

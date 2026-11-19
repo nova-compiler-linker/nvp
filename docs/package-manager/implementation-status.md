@@ -45,6 +45,8 @@
 - `nvp run` 要求本次 NVC/NVLD build 成功，并校验报告中的产物摘要后才运行程序；
   参数通过 argv 传递，不经 shell。
 - Python 回归由 CTest `nvp.unit` 注册。
+- CTest `compiler.nvp-toolchain` 使用真实 NVC CLI 和明确标注的 backend/NVLD 替身，
+  验证 NVP→NVC executable 参数、ABI 声明交接与构建报告；不替代真实 NVLD 链接验收。
 
 ## 未实现
 
