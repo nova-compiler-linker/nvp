@@ -157,17 +157,49 @@ class NvpTest(unittest.TestCase):
             self.assertEqual(report["linker"]["status"], "succeeded")
             self.assertEqual(report["linker"]["sha256"], hashlib.sha256(b"ELF-test").hexdigest())
 
-    def test_explicit_link_pipeline_rejects_unbound_dependencies(self):
+    def test_explicit_link_pipeline_binds_nova_dependency(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.make_package(root / "dep", "dep")
             self.make_package(root / "app", "app", dependency=("dep", "../dep"))
-            result = run_nvp("build", "--manifest", str(root / "app/nvp.toml"), "--link",
-                             "--entrypoint", "--nvc", "/bin/true", "--backend", "/bin/true",
-                             "--nvld-object-bind", "/bin/true", "--nvld-compiler-link", "/bin/true",
-                             "--sdk", str(root / "sdk.json"), "--runtime-interface", str(root / "runtime.json"))
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("dependency ABI declaration binding", result.stderr)
+            nvc = root / "nvc-stub"
+            nvc.write_text("#!/usr/bin/env python3\nimport hashlib,json,pathlib,sys\n"
+                "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
+                "key='--output' if '--output' in sys.argv else '-o'; out=pathlib.Path(sys.argv[sys.argv.index(key)+1])\n"
+                "if '--emit=exe' in sys.argv: out.write_bytes(b'ELF-test'); raise SystemExit(0)\n"
+                "man=pathlib.Path(sys.argv[sys.argv.index('--manifest')+1]); abi=pathlib.Path(sys.argv[sys.argv.index('--abi-declarations')+1])\n"
+                "ir=b'; fake ir\\n'; h=14695981039346656037\n"
+                "for b in ir: h=((h^b)*1099511628211)&((1<<64)-1)\n"
+                "out.write_bytes(ir); man.write_text(json.dumps({'schema':1,'llvm_ir_version':18,'runtime_abi':'nova-runtime-v1','target':'x86_64-unknown-linux-gnu','ir_fingerprint_fnv1a64':f'{h:016x}','data_layout':''})); abi.write_text('{}')\n",
+                encoding="utf-8")
+            nvc.chmod(0o755)
+            backend = root / "backend"
+            backend.write_text("#!/usr/bin/env python3\nimport pathlib,sys\n"
+                "if '--version' in sys.argv: print('backend test'); raise SystemExit(0)\n"
+                "pathlib.Path(sys.argv[sys.argv.index('-o')+1]).write_bytes(b'OBJECT')\n",
+                encoding="utf-8")
+            backend.chmod(0o755)
+            binder = root / "binder"
+            binder.write_text("#!/usr/bin/env python3\nimport pathlib,sys\n"
+                "if '--version' in sys.argv: print('binder test'); raise SystemExit(0)\n"
+                "pathlib.Path(sys.argv[-1]).write_bytes(b'BOUND')\n", encoding="utf-8")
+            binder.chmod(0o755)
+            nvld = root / "nvld"
+            nvld.write_text("#!/bin/sh\necho nvld-test\n", encoding="utf-8")
+            nvld.chmod(0o755)
+            sdk, runtime = root / "sdk.json", root / "runtime.json"
+            sdk.write_text("{}", encoding="utf-8")
+            runtime.write_text("{}", encoding="utf-8")
+            result = run_nvp("build", "--manifest", str(root / "app/nvp.toml"),
+                "--link", "--entrypoint", "--nvc", str(nvc), "--backend", str(backend),
+                "--nvld-object-bind", str(binder), "--nvld-compiler-link", str(nvld),
+                "--sdk", str(sdk), "--runtime-interface", str(runtime),
+                "--output", str(root / "app/app"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads((root / "app/.nvp/build/x86_64-unknown-linux-gnu/nvp-build.json")
+                                .read_text(encoding="utf-8"))
+            self.assertEqual(report["linker"]["status"], "succeeded")
+            self.assertEqual(len(report["linker"]["package_objects"]), 1)
             self.assertFalse((root / ".nvp" / "build" / "x86_64-unknown-linux-gnu" / "app").exists())
 
     def test_cycle_is_rejected_at_package_layer(self):

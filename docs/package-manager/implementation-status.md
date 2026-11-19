@@ -27,10 +27,11 @@
   `backend_bridge.py` 生成 `.o`。
 - `nvp-build.json` 记录工具身份、清单/锁摘要、依赖图、目标/ABI/Runtime profile、缓存
   命中和产物摘要；未请求链接时 linker 明确 unavailable，不生成可执行文件。
-- 显式 `build --link` 可将无 Nova/native 依赖的根包交给 `nvc --emit=exe`，传入
-  backend、NVLD object binder/linker、SDK、Runtime interface 和输出路径；仅在工具
-  成功且最终文件非空后记录链接成功及 SHA-256。支持 NVC 提供的 build directory、
-  link cache、map、trace 参数。依赖图链接仍会明确拒绝，避免传入缺少 ABI 绑定的对象。
+- 显式 `build --link` 会为 Nova 依赖生成 IR/manifest/ABI declarations、backend 对象，
+  调用 NVLD object binder 绑定，再将 package objects 与根包源码交给 `nvc --emit=exe`；
+  传入工具、SDK、Runtime interface 和输出路径必须显式指定。仅在工具成功且最终文件
+  非空后记录链接成功及 SHA-256。支持 NVC 提供的 build directory、link cache、map、
+  trace 参数。Native 依赖目前因缺少 native ABI contract 生成而明确拒绝。
 - 原生包有 `.novai` 有限结构检查，并记录 compiler、standard、target、ABI、接口与源文件摘要。
 - 原生 C/C++ 目标文件可通过 `build --allow-native` 编译，且必须显式传入
   `--native-cc`/`--native-cxx`；只执行固定参数的编译器命令，不运行包脚本、不链接。
@@ -39,8 +40,8 @@
 
 ## 未实现
 
-- NVP 对 Nova/native 依赖的 ABI declaration 生成、对象绑定与最终链接。NVC/NVLD
-  的 package-object 接口已存在，但 NVP 尚未完整驱动依赖包声明/绑定链路。
+- Native 依赖的 ABI contract 生成、对象绑定与最终链接。Nova dependency object 链路
+  已接通；native compiler产物不能仅凭 `.novai` 路径安全地伪装为已校验 ABI 对象。
 - workspace 多成员选择、默认成员构建和统一锁策略。
 - 远程 registry 下载、认证、签名验证、信任根和发布协议。当前 registry 仅为显式配置
   的本地 index；没有伪装成远程能力。
@@ -57,9 +58,9 @@
 ## 交付边界
 
 `nvp build` 默认交付校验过的 IR、manifest、可选 `.o` 和构建报告，不伪造最终产物。
-对无依赖根包，用户可显式提供完整工具链参数使用 `--link` 调用 NVC/NVLD；NVP 不执行
-链接算法。带 Nova/native 依赖时当前拒绝 NVP 链接，因为 ABI 声明生成和对象绑定尚未接通。
-只支持 `x86_64-unknown-linux-gnu` 与 `nova-runtime-v1`。
+用户可显式提供完整工具链参数使用 `--link` 调用 NVC/NVLD；Nova 依赖对象由 NVP 生成
+并绑定，native 依赖暂时拒绝。NVP 不实现链接算法。只支持
+`x86_64-unknown-linux-gnu` 与 `nova-runtime-v1`。
 
 详见[《NVP 使用与交付说明》](使用手册.md)。
 

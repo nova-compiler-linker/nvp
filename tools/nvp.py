@@ -670,6 +670,21 @@ def resolve_registry(project_root: Path, dependency: Dependency, target: str,
     if _cached_source(project_root, dependency, selected["version"], selected["sha256"]):
         return cached, selected["sha256"]
     with cache_lock(cached):
+        # A concurrent resolver may have populated the entry after our first
+        # unlocked lookup but before we acquired its publication lock.
+        marker = cached / ".nvp-archive-sha256"
+        source_marker = cached / ".nvp-source-sha256"
+        if (cached / "nvp.toml").is_file() and marker.is_file() and source_marker.is_file():
+            try:
+                current = load_package(cached, dependency.kind)
+                if (marker.read_text(encoding="ascii").strip() == selected["sha256"]
+                        and source_marker.read_text(encoding="ascii").strip() == current.source_digest
+                        and current.name == dependency.name
+                        and current.version == selected["version"]):
+                    return cached, selected["sha256"]
+            except (OSError, UnicodeError, NvpError):
+                pass
+            shutil.rmtree(cached, ignore_errors=True)
         if offline:
             raise fail("NVP-E-FETCH", f"offline cache missing {dependency.name}@{selected['version']} sha256:{selected['sha256']}")
         archive_path = canonical(index_path.parent / selected["archive"])
@@ -1286,6 +1301,54 @@ def compile_native_graph(graph: ResolvedGraph, build_root: Path, target: str, ab
     write_atomic(plan_path, json.dumps(plan, indent=2, ensure_ascii=False) + "\n")
 
 
+def compile_link_dependencies(graph: ResolvedGraph, build_root: Path, target: str,
+                             nvc: str, backend: str, binder: str,
+                             runtime_interface: str) -> list[Path]:
+    """Compile and ABI-bind Nova dependencies for the compiler executable pipeline."""
+    target_root = build_root / target
+    ensure_no_symlink_components(graph.root.root, target_root)
+    target_root.mkdir(parents=True, exist_ok=True)
+    tool_metadata = {tool: _tool_metadata(tool) for tool in (nvc, backend, binder)}
+    result: list[Path] = []
+    bridge = Path(__file__).resolve().parent / "backend_bridge.py"
+    for package in graph.build_order():
+        if package is graph.root:
+            continue
+        if package.kind != "nova":
+            raise fail("NVP-E-LINKER", f"cannot bind non-Nova dependency {package.identity}")
+        _verify_package_snapshot(package)
+        prefix = target_root / f"{package.name}.link-dependency"
+        ir, manifest = prefix.with_suffix(".ll"), prefix.with_suffix(".json")
+        declarations = target_root / f"{package.name}.abi.json"
+        object_file = target_root / f"{package.name}.o"
+        bound_object = target_root / f"{package.name}.bound.o"
+        command = [nvc, "--target", target, "--package", package.name,
+                   "--output", str(ir), "--manifest", str(manifest),
+                   "--abi-declarations", str(declarations),
+                   "--abi-package-origin", package.source_reference,
+                   "--abi-package-version", package.version]
+        command.extend(str(source) for source in package.modules())
+        if subprocess.run(command, check=False, stdin=subprocess.DEVNULL).returncode:
+            raise fail("NVP-E-COMPILE", f"nvc failed for dependency {package.identity}")
+        backend_command = [sys.executable, str(bridge), "--backend", backend,
+                           "--input", str(ir), "--manifest", str(manifest),
+                           "--output", str(object_file), "--emit", "obj"]
+        if subprocess.run(backend_command, check=False, stdin=subprocess.DEVNULL).returncode:
+            raise fail("NVP-E-COMPILE", f"backend failed for dependency {package.identity}")
+        bind_command = [binder, "--declarations", "--runtime-interface",
+                        runtime_interface, str(object_file), str(declarations), str(bound_object)]
+        if subprocess.run(bind_command, check=False, stdin=subprocess.DEVNULL).returncode:
+            raise fail("NVP-E-LINKER", f"NVLD object binding failed for {package.identity}")
+        for path in (ir, manifest, declarations, object_file, bound_object):
+            if not path.is_file() or path.stat().st_size == 0:
+                raise fail("NVP-E-LINKER", f"dependency pipeline omitted {path.name} for {package.identity}")
+        _verify_package_snapshot(package)
+        for tool, metadata in tool_metadata.items():
+            _verify_tool_snapshot(tool, metadata)
+        result.append(bound_object)
+    return result
+
+
 def _directory_digest(directory: Path) -> list[dict[str, str]]:
     result = []
     for path in sorted(directory.rglob("*")):
@@ -1631,8 +1694,9 @@ def command_build(args: argparse.Namespace) -> int:
             raise fail("NVP-E-LINKER", "--link requires explicit --entrypoint")
         if any(package.kind == "native" for package in graph.packages.values()):
             raise fail("NVP-E-LINKER", "native packages need a verified Nova ABI binding before linking")
-        if any(package is not graph.root for package in graph.ordered()):
-            raise fail("NVP-E-LINKER", "dependency ABI declaration binding is not yet available")
+        dependency_objects = compile_link_dependencies(
+            graph, build_root, args.target, args.nvc, args.backend,
+            args.nvld_object_bind, args.runtime_interface)
         _verify_package_snapshot(graph.root)
         toolchain = {
             "backend": _tool_metadata(args.backend),
@@ -1657,6 +1721,8 @@ def command_build(args: argparse.Namespace) -> int:
             command.extend(("--link-map", args.link_map))
         if args.link_trace:
             command.extend(("--link-trace", args.link_trace))
+        for object_file in dependency_objects:
+            command.extend(("--link-package", str(object_file)))
         command.extend(str(path) for path in graph.root.modules())
         result = subprocess.run(command, check=False, stdin=subprocess.DEVNULL)
         if result.returncode:
@@ -1665,7 +1731,9 @@ def command_build(args: argparse.Namespace) -> int:
             raise fail("NVP-E-LINKER", "linker reported success without producing the executable")
         plan_data = json.loads(plan.read_text(encoding="utf-8"))
         plan_data["linker"] = {"status": "succeeded", "output": str(output),
-                          "sha256": sha256_file(output), "toolchain": toolchain}
+                          "sha256": sha256_file(output), "toolchain": toolchain,
+                          "package_objects": [{"path": str(path), "sha256": sha256_file(path)}
+                                              for path in dependency_objects]}
         write_atomic(build_root / args.target / "nvp-build.json",
                      json.dumps(plan_data, indent=2, ensure_ascii=False) + "\n")
         print(build_root / args.target / "nvp-build.json")
