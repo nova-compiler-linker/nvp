@@ -72,6 +72,32 @@ class NvpTest(unittest.TestCase):
             self.assertIn('name = "dep"', lock)
             self.assertTrue(lock.startswith("lock_format = 2\n"))
 
+    def test_metadata_is_stable_read_only_and_lock_aware(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root / "dep", "dep")
+            self.make_package(root / "app", "app", dependency=("dep", "../dep"))
+            manifest = root / "app" / "nvp.toml"
+            first = run_nvp("metadata", "--manifest", str(manifest))
+            second = run_nvp("metadata", "--manifest", str(manifest))
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(first.stdout, second.stdout)
+            payload = json.loads(first.stdout)
+            self.assertEqual(payload["schema"], 1)
+            self.assertEqual(payload["root"], "app")
+            self.assertEqual(payload["dependency_graph"], {"app": ["dep"], "dep": []})
+            self.assertFalse((root / "app" / "nvp.lock").exists())
+
+            missing_lock = run_nvp("metadata", "--frozen", "--manifest", str(manifest))
+            self.assertNotEqual(missing_lock.returncode, 0)
+            self.assertFalse((root / "app" / "nvp.lock").exists())
+            resolve = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertEqual(resolve.returncode, 0, resolve.stderr)
+            frozen = run_nvp("metadata", "--frozen", "--manifest", str(manifest))
+            self.assertEqual(frozen.returncode, 0, frozen.stderr)
+            self.assertEqual(frozen.stdout, first.stdout)
+
     def test_up_resolves_dependencies_and_writes_lock(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

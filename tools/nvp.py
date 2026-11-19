@@ -2116,6 +2116,29 @@ def command_tree(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_metadata(args: argparse.Namespace) -> int:
+    graph, root = resolve_from_args(args)
+    current_lock = lock_text(graph, args.target, args.abi)
+    lock_path = root / "nvp.lock"
+    if args.locked or args.frozen:
+        if not lock_path.is_file() or lock_path.read_text(encoding="utf-8") != current_lock:
+            raise fail("NVP-E-LOCK", "metadata requires an exact matching nvp.lock")
+    payload = {
+        "schema": 1,
+        "root": graph.root.name,
+        "target": args.target,
+        "abi": args.abi,
+        "runtime_profile": args.abi,
+        "packages": manifest_line(graph),
+        "dependency_graph": {
+            package.name: sorted(dependency.name for dependency in package.dependencies)
+            for package in graph.ordered()
+        },
+    }
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
 def command_clean(args: argparse.Namespace) -> int:
     root = canonical(Path(args.manifest).parent if args.manifest else Path.cwd())
     build_root = root / ".nvp" / "build"
@@ -2146,9 +2169,9 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--force", action="store_true")
     init.set_defaults(function=command_init)
     for name, function in (("resolve", command_resolve), ("list", command_list),
-                           ("tree", command_tree)):
+                           ("tree", command_tree), ("metadata", command_metadata)):
         item = sub.add_parser(name, parents=[common])
-        if name == "resolve":
+        if name in ("resolve", "metadata"):
             item.add_argument("--locked", action="store_true")
             item.add_argument("--frozen", action="store_true")
         item.set_defaults(function=function)
