@@ -3,6 +3,7 @@ import json
 import hashlib
 import os
 import shutil
+import sys
 import tarfile
 import subprocess
 import tempfile
@@ -18,7 +19,7 @@ NVP = ROOT / "tools" / "nvp.py"
 
 def run_nvp(*args, cwd=None):
     return subprocess.run(
-        ["python3", str(NVP), *args],
+        [sys.executable, str(NVP), *args],
         cwd=cwd,
         text=True,
         capture_output=True,
@@ -408,6 +409,68 @@ class NvpTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("NVP-E-TOOLCHAIN", result.stderr)
 
+    def test_link_failures_are_recorded_without_claiming_success(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            report_path = root / ".nvp/build/x86_64-unknown-linux-gnu/nvp-build.json"
+            nvld_main = self.make_nvld_main(root)
+            sdk, runtime = self.make_link_inputs(root)
+            tools = []
+            for name in ("backend", "binder"):
+                tool = root / name
+                tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
+                tool.chmod(0o755)
+                tools.append(tool)
+            compiler_link = self.write_link_response_tool(root / "compiler-link")
+            base = ["build", "--manifest", str(root / "nvp.toml"), "--link",
+                    "--entrypoint", "--nvc", str(root / "nvc-stub"),
+                    "--backend", str(tools[0]), "--nvld", str(nvld_main),
+                    "--nvld-object-bind", str(tools[1]),
+                    "--nvld-compiler-link", str(compiler_link), "--sdk", str(sdk),
+                    "--runtime-interface", str(runtime), "--output", str(root / "app")]
+            missing = run_nvp(*[x for i, x in enumerate(base)
+                                if x != "--nvld" and base[i - 1] != "--nvld"])
+            self.assertNotEqual(missing.returncode, 0)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["linker"]["status"], "unavailable")
+            self.assertEqual(report["linker"]["stage"], "tools")
+            self.assertEqual(report["linker"]["error"]["code"], "NVP-E-LINKER")
+
+            bad_nvld = self.make_nvld_main(root, {
+                "abi": ["nvc-nova-2.0-elf-v1"], "extensions": ["nvc-2.0-static-link"],
+                "operations": [], "runtime": ["nova-runtime-v1"], "schema": 1,
+                "targets": ["x86_64-unknown-linux-gnu"], "tool": "nvld",
+                "version": "fake-nvld 1"})
+            rejected = run_nvp(*[str(bad_nvld) if x == str(nvld_main) else x for x in base])
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("does not advertise required operation", rejected.stderr)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["linker"]["status"], "rejected")
+            self.assertEqual(report["linker"]["stage"], "capabilities")
+
+            self.make_nvld_main(root)
+            nvc = root / "nvc-stub"
+            nvc.write_text("#!/usr/bin/env python3\nimport sys\n"
+                           "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
+                           "print('link failed', file=sys.stderr)\n"
+                           "raise SystemExit(5)\n", encoding="utf-8")
+            nvc.chmod(0o755)
+            output = root / "app"
+            output.write_bytes(b"OLD-EXECUTABLE")
+            failed = run_nvp(*base)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("failed with exit 5", failed.stderr)
+            self.assertEqual(output.read_bytes(), b"OLD-EXECUTABLE")
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["linker"]["status"], "failed")
+            self.assertEqual(report["linker"]["stage"], "link")
+            self.assertEqual(report["linker"]["error"]["code"], "NVP-E-LINKER")
+            self.assertEqual(report["linker"]["output_state"]["present"], True)
+            self.assertEqual(report["linker"]["output_state"]["sha256"],
+                             hashlib.sha256(b"OLD-EXECUTABLE").hexdigest())
+            self.assertNotIn("sha256", report["linker"])
+
     def test_link_rejects_unverified_linker_response(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -677,7 +740,7 @@ class NvpTest(unittest.TestCase):
                 '\n[registries.default]\nindex = "../registry/index.json"\n'
                 '\n[dependencies]\ndep = { version = "^1.0.0", registry = "default" }\n',
                 encoding="utf-8")
-            command = ["python3", str(NVP), "resolve", "--manifest", str(manifest)]
+            command = [sys.executable, str(NVP), "resolve", "--manifest", str(manifest)]
             processes = [subprocess.Popen(command, cwd=ROOT, text=True,
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                          for _ in range(2)]
