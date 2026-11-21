@@ -874,6 +874,29 @@ class NvpTest(unittest.TestCase):
             result = run_nvp("resolve", "--manifest", str(root / "nvp.toml"))
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_build_report_records_absolute_tool_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "project"
+            self.make_package(project, "app")
+            fake = root / "fake-nvc"
+            fake.write_text(
+                "#!/usr/bin/env python3\nimport pathlib,sys\n"
+                "if '--version' in sys.argv: print('fake-nvc 1'); raise SystemExit(0)\n"
+                "args=sys.argv\n"
+                "pathlib.Path(args[args.index('--output')+1]).write_text('IR\\n')\n"
+                "pathlib.Path(args[args.index('--manifest')+1]).write_text('{}\\n')\n",
+                encoding="utf-8")
+            fake.chmod(0o755)
+            result = run_nvp("build", "--nvc", "./fake-nvc",
+                             "--manifest", str(project / "nvp.toml"), cwd=root)
+            self.assertEqual(result.returncode, 4, result.stderr)
+            report = json.loads(
+                (project / ".nvp/build/x86_64-unknown-linux-gnu/nvp-build.json")
+                .read_text(encoding="utf-8"))
+            self.assertTrue(Path(report["toolchain"]["nvc"]["path"]).is_absolute())
+            self.assertEqual(Path(report["toolchain"]["nvc"]["path"]), fake)
+
     def test_build_cache_hits_then_invalidates_on_source_change(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

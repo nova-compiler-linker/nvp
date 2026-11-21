@@ -1761,8 +1761,8 @@ def _verify_tool_snapshot(executable: str, snapshot: dict[str, Any]) -> None:
 
 
 def _tool_metadata(executable: str) -> dict[str, Any]:
-    resolved = shutil.which(executable) or str(Path(executable).resolve())
-    path = Path(resolved)
+    resolved = shutil.which(executable) or executable
+    path = canonical(Path(resolved))
     digest = sha256_file(path) if path.is_file() else None
     return {"path": str(path), "sha256": digest,
             "version": _tool_version([executable, "--version"])}
