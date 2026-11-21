@@ -1,7 +1,7 @@
 # Nova 包管理器 `nvp` 设计说明
 
 版本：0.1（实现设计稿）  
-状态：待实现；不改变 Nova 语言规范，不代表 `nvld` 已完成  
+状态：实现设计稿；Nova 依赖链接已通过真实 NVLD 验收，Native C ABI contract 仍待跨工具接口
 适用分支：`nova-package-manager`  
 规范依据：`docs/spec/` 当前版本、`docs/frontend/contract-status.md`、`docs/backend/`
 
@@ -570,13 +570,14 @@ pass_configuration
 ### 13.1 默认行为
 
 默认 `nvp build` 只准备经过校验的 IR、manifest、可选对象和构建报告，不链接。
-仅当用户显式使用 `--link` 并提供 NVC、backend、NVLD binder/linker、SDK 和 Runtime
-interface 后，才调用 `nvc --emit=exe`。显式链接时工具缺失或失败：
+仅当用户显式使用 `--link` 并提供 NVC、backend、NVLD 主程序、object binder、
+compiler linker、SDK 和 Runtime interface 后，才调用 `nvc --emit=exe`。链接前查询
+`nvld --capabilities` 并校验协议版本、目标、ABI、Runtime 和静态链接扩展。显式链接时工具缺失或失败：
 
 1. `nvp` 完成清单解析、依赖获取、源码编译和目标文件准备；
 2. 保留失败诊断并返回非零退出码；
 3. 不得生成成功形状的最终可执行文件；
-4. linker 不可用状态写入构建报告。
+4. 工具缺失、能力拒绝或链接失败分别写入构建报告，已有输出只记录摘要。
 
 Nova 依赖通过 NVC ABI declarations、backend 对象和 NVLD object binder 进入链接流程；
 Native 依赖因缺少正式 Native ABI contract 生成暂时拒绝。
@@ -896,7 +897,8 @@ verified .o + metadata + runtime → nvld → executable
 
 - 已由 NVC driver 显式调用 backend、NVLD object binder 与 NVLD compiler linker；
 - NVP 为 Nova 依赖生成 ABI declarations 并绑定 package objects；
-- Native ABI contract、真实 SDK/Runtime/NVLD 端到端验收仍待完成。
+- 已用真实 NVLD、SDK 和 Runtime interface 完成 Nova 依赖的链接与执行验收；
+- Native ABI contract 仍需编译器或独立工具生产，之后才能开放 native 依赖链接。
 
 ### M5：发布和 CI
 

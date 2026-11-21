@@ -61,11 +61,16 @@
 - 配置 `NVC_BACKEND_SOURCE_DIR` 启用 LLVM 18 backend 时，CTest 额外注册
   `compiler.nvp-real-backend`：真实 NVP/NVC/backend 生成并检查 ELF 对象，再用明确标注的
   NVLD 替身验证最终参数和版本报告；不声称替身产物是真实可执行文件。
+- 配置 `NVP_REAL_NVLD_BIN_DIR`、`NVP_REAL_NVLD_SDK`、`NVP_REAL_NVLD_RUNTIME_INTERFACE`
+  和 backend 路径后，CTest 注册 `compiler.nvp-real-nvld`：使用真实 NVLD 工具、SDK 和
+  Runtime interface 完成最小程序、Runtime 输出、`nvp run`、Nova 依赖对象、workspace
+  成员、确定性重建以及失败/能力拒绝的链接与执行验收；不使用 NVLD 替身。
 
 ## 未实现
 
-- Native 依赖的 ABI contract 生成、对象绑定与最终链接。Nova dependency object 链路
-  已接通；native compiler产物不能仅凭 `.novai` 路径安全地伪装为已校验 ABI 对象。
+- Native 依赖的 ABI contract 生成、对象绑定与最终链接。Nova dependency object 已通过真实
+  NVLD 端到端链接和执行；native compiler 产物不能仅凭 `.novai` 路径安全地伪装为已校验
+  ABI 对象，而当前编译器不生产 Native C ABI contract。
 - 远程 registry 下载、认证、签名验证、信任根和发布协议。当前 registry 仅为显式配置
   的本地 index；没有伪装成远程能力。
 - Git commit 签名验证和远程来源身份策略；当前 HTTPS Git 只保证 commit/hash 固定，
@@ -76,7 +81,7 @@
   不是沙箱；不可信 native 源仍需在隔离构建环境中运行。
 - `nvp publish`、正式跨工具 lock/index 格式兼容保证。
 - NVP 不实现 `nvld`、ELF 符号解析/重定位；真实 executable pipeline 通过显式 NVC/NVLD
-  工具接入；native 依赖端到端链接尚未交付。
+  工具接入；Nova 依赖的真实端到端链接已验收，native 依赖端到端链接尚未交付。
 
 ## 交付边界
 
@@ -93,14 +98,19 @@
 
 ```sh
 python3 -m unittest discover -s tests -p 'test_nvp.py' -v
-ctest --test-dir build/clang-debug -R '^nvp.unit$' --output-on-failure
+ctest --test-dir build/clang-debug --output-on-failure
 git diff --check
 ```
 
-本轮使用 Clang 配合 GCC 15.2.0 的系统头文件与运行库配置完成构建；未使用 GCC 16。
-完整 CTest 结果为 23/23 通过，其中包含 `nvp.unit` 与真实 NVC CLI 的包管理器
-交接测试。另用 LLVM 18.1.8 构建了真实 backend，并经 NVP→NVC→backend 生成有效 ELF
-目标文件；无 NVLD 时 NVP 返回 4、报告 linker unavailable，且不生成可执行文件。
-交接测试中的 backend、NVLD binder 和 linker 是明确标注的替身。正式 NVLD binder/linker
-及 SDK/Runtime interface 尚不可用；backend 完整测试中的运行链接用例也因系统未安装
-`ld.lld` 而无法通过，因此真实 NVLD 最终链接仍未验收。
+测试使用调用它的解释器运行 NVP CLI；本机在 conda `kaggle` 环境（Python 3.13.9）中执行。
+本机使用 Clang 21 配合 GCC 15.2.0 的头文件与静态库构建 NVC 和 backend。完整 CTest
+为 24/24 通过，包含 `nvp.unit`、真实 NVC CLI 的 `compiler.nvp-toolchain`，以及配置真实
+NVLD 后的 `compiler.nvp-real-nvld`。Python 回归共 43 项。
+
+真实 NVLD 验收使用外部 checkout（提交 `ddc2426`，工具版本 `0.1.0-dev`），未修改、
+未合并进本仓库；SDK 由本机 GNU CRT、GCC 15.2 静态库和 `runtime/src/Runtime.cpp`
+编译的 Runtime 归档组成，Runtime interface 由 NVLD 的外部生成工具产出。验收在 Linux
+x86-64 上实际执行了：最小程序返回 7、`println` 输出 `hello 3`、`nvp run` 转发退出码、
+Nova path 依赖对象绑定并链接、workspace 成员配合 build/link cache 与 map/trace、
+重复链接摘要一致，以及工具缺失、能力拒绝和旧产物保留。该结果证明功能正确性，
+不是性能结论，也不代表其他 OS/profile 或 native 依赖链接已支持。
