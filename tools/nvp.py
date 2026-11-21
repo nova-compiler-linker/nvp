@@ -1597,13 +1597,13 @@ def compile_native_graph(graph: ResolvedGraph, build_root: Path, target: str, ab
 def compile_link_dependencies(graph: ResolvedGraph, build_root: Path, target: str,
                              nvc: str, backend: str, binder: str,
                              runtime_interface: str,
-                             link_root: Package | None = None) -> list[Path]:
+                             link_root: Package | None = None) -> list[dict[str, Any]]:
     """Compile and ABI-bind Nova dependencies for the compiler executable pipeline."""
     target_root = build_root / target
     ensure_no_symlink_components(graph.root.root, target_root)
     target_root.mkdir(parents=True, exist_ok=True)
     tool_metadata = {tool: _tool_metadata(tool) for tool in (nvc, backend, binder)}
-    result: list[Path] = []
+    result: list[dict[str, Any]] = []
     bridge = Path(__file__).resolve().parent / "backend_bridge.py"
     link_root = link_root or graph.root
     for package in graph.dependency_order(link_root):
@@ -1630,15 +1630,34 @@ def compile_link_dependencies(graph: ResolvedGraph, build_root: Path, target: st
             raise fail("NVP-E-COMPILE", f"backend failed for dependency {package.identity}")
         bind_command = [binder, "--declarations", "--runtime-interface",
                         runtime_interface, str(object_file), str(declarations), str(bound_object)]
-        if subprocess.run(bind_command, check=False, stdin=subprocess.DEVNULL).returncode:
-            raise fail("NVP-E-LINKER", f"NVLD object binding failed for {package.identity}")
+        binding = subprocess.run(bind_command, capture_output=True, text=True, check=False,
+                                 stdin=subprocess.DEVNULL)
+        if binding.returncode:
+            detail = (binding.stderr or binding.stdout).strip().splitlines()
+            suffix = f": {detail[-1][:500]}" if detail else ""
+            raise fail("NVP-E-LINKER",
+                       f"NVLD object binding failed for {package.identity} with exit "
+                       f"{binding.returncode}{suffix}")
+        binding_state = _verify_bound_object_response(
+            _parse_json_object(binding.stdout, "NVP-E-LINKER", "NVLD object binder"),
+            bound_object)
         for path in (ir, manifest, declarations, object_file, bound_object):
             if not path.is_file() or path.stat().st_size == 0:
                 raise fail("NVP-E-LINKER", f"dependency pipeline omitted {path.name} for {package.identity}")
         _verify_package_snapshot(package)
         for tool, metadata in tool_metadata.items():
             _verify_tool_snapshot(tool, metadata)
-        result.append(bound_object)
+        result.append({
+            "package": package.name,
+            "version": package.version,
+            "object": {"path": str(bound_object), "sha256": sha256_file(bound_object),
+                       "size": bound_object.stat().st_size},
+            "abi_declarations": {"path": str(declarations),
+                                 "sha256": sha256_file(declarations)},
+            "ir": {"path": str(ir), "sha256": sha256_file(ir)},
+            "manifest": {"path": str(manifest), "sha256": sha256_file(manifest)},
+            "binding": binding_state,
+        })
     return result
 
 
@@ -1788,6 +1807,19 @@ def _read_json_document(path: Path, code: str, description: str) -> Any:
         raise fail(code, f"invalid {description} {path}: {error}") from error
 
 
+def _parse_json_object(text: str, code: str, description: str) -> dict[str, Any]:
+    output = text.strip()
+    if not output:
+        raise fail(code, f"{description} produced no JSON response")
+    try:
+        value = json.loads(output, object_pairs_hook=_unique_json_object)
+    except ValueError as error:
+        raise fail(code, f"{description} produced invalid JSON: {error}") from error
+    if not isinstance(value, dict):
+        raise fail(code, f"{description} response must be a JSON object")
+    return value
+
+
 def _run_json_tool(command: list[str], code: str, description: str) -> dict[str, Any]:
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=False,
@@ -1798,16 +1830,11 @@ def _run_json_tool(command: list[str], code: str, description: str) -> dict[str,
         detail = (result.stderr or result.stdout).strip().splitlines()
         suffix = f": {detail[-1][:500]}" if detail else ""
         raise fail(code, f"{description} failed with exit {result.returncode}{suffix}")
-    output = result.stdout.strip()
-    if not output:
-        raise fail(code, f"{description} produced no JSON response")
-    try:
-        value = json.loads(output, object_pairs_hook=_unique_json_object)
-    except ValueError as error:
-        raise fail(code, f"{description} produced invalid JSON: {error}") from error
-    if not isinstance(value, dict):
-        raise fail(code, f"{description} response must be a JSON object")
-    return value
+    return _parse_json_object(result.stdout, code, description)
+
+
+def _digest_reference(path: Path) -> str:
+    return "sha256:" + sha256_file(path)
 
 
 def _nvld_capabilities(executable: str, target: str, abi: str) -> dict[str, Any]:
@@ -1890,6 +1917,48 @@ def _link_input_identity(sdk_path: Path, runtime_interface_path: Path,
                               "archive_digest": archive_digest,
                               "entities": len(interface["provides"])},
     }
+
+
+def _verify_bound_object_response(response: dict[str, Any], output: Path) -> dict[str, Any]:
+    if response.get("schema") != 1 or response.get("status") != "ok":
+        raise fail("NVP-E-LINKER", "NVLD object binder did not report schema 1 success")
+    if response.get("path") != str(output):
+        raise fail("NVP-E-LINKER", "NVLD object binder reported a different output path")
+    if response.get("digest") != _digest_reference(output):
+        raise fail("NVP-E-LINKER", "NVLD object binder digest does not match its output")
+    if response.get("size") != output.stat().st_size:
+        raise fail("NVP-E-LINKER", "NVLD object binder size does not match its output")
+    if not isinstance(response.get("already-bound"), bool):
+        raise fail("NVP-E-LINKER", "NVLD object binder omitted its binding state")
+    return {"already_bound": response["already-bound"],
+            "warning": response.get("warning") or ""}
+
+
+def _verify_linker_response(response: dict[str, Any], output: Path) -> dict[str, Any]:
+    if response.get("schema") != 1:
+        raise fail("NVP-E-LINK", "NVLD response must use schema 1")
+    if response.get("status") != "ok":
+        raise fail("NVP-E-LINK", "NVLD did not report link success")
+    diagnostics = response.get("diagnostics")
+    if (not isinstance(diagnostics, list)
+            or any(not isinstance(item, dict) or item.get("severity") == "error"
+                   for item in diagnostics)):
+        raise fail("NVP-E-LINK", "NVLD response reports errors without a failure status")
+    outputs = response.get("outputs")
+    if not isinstance(outputs, list) or len(outputs) != 1:
+        raise fail("NVP-E-LINK", "NVLD response must publish exactly one output")
+    entry = outputs[0]
+    if not isinstance(entry, dict) or entry.get("kind") != "executable":
+        raise fail("NVP-E-LINK", "NVLD response did not publish an executable")
+    if entry.get("path") != str(output):
+        raise fail("NVP-E-LINK", "NVLD published a different output path")
+    if entry.get("digest") != _digest_reference(output):
+        raise fail("NVP-E-LINK", "NVLD output digest does not match the published file")
+    if entry.get("size") != output.stat().st_size:
+        raise fail("NVP-E-LINK", "NVLD output size does not match the published file")
+    return {"schema": 1, "status": "ok", "request_id": response.get("request-id"),
+            "output": {"path": entry["path"], "kind": entry["kind"],
+                       "size": entry["size"], "digest": entry["digest"]}}
 
 
 def _select_workspace_package(graph: ResolvedGraph, name: str | None) -> Package:
@@ -2170,12 +2239,21 @@ def command_build(args: argparse.Namespace) -> int:
             command.extend(("--link-map", args.link_map))
         if args.link_trace:
             command.extend(("--link-trace", args.link_trace))
-        for object_file in dependency_objects:
-            command.extend(("--link-package", str(object_file)))
+        for item in dependency_objects:
+            command.extend(("--link-package", item["object"]["path"]))
         command.extend(str(path) for path in target_package.modules())
-        result = subprocess.run(command, check=False, stdin=subprocess.DEVNULL)
+        result = subprocess.run(command, capture_output=True, text=True, check=False,
+                                stdin=subprocess.DEVNULL)
         if result.returncode:
-            raise fail("NVP-E-LINKER", f"nvc/NVLD executable pipeline failed with exit {result.returncode}")
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            suffix = f": {detail[-1][:500]}" if detail else ""
+            raise fail("NVP-E-LINKER",
+                       f"nvc/NVLD executable pipeline failed with exit {result.returncode}{suffix}")
+        linker_response = _verify_linker_response(
+            _parse_json_object(result.stdout, "NVP-E-LINK", "NVLD link"),
+            output)
+        if result.stdout.strip():
+            print(result.stdout.strip())
         for executable, metadata in ((args.nvc, toolchain["nvc"]),
                                      (args.backend, toolchain["backend"]),
                                      (args.nvld_object_bind, toolchain["nvld_object_bind"]),
@@ -2186,12 +2264,17 @@ def command_build(args: argparse.Namespace) -> int:
             raise fail("NVP-E-LINKER", "linker reported success without producing the executable")
         plan_data = json.loads(plan.read_text(encoding="utf-8"))
         plan_data["toolchain"].update(toolchain)
+        plan_data["link_inputs"].extend({
+            "package": item["package"], "role": "package", "version": item["version"],
+            "ir": item["ir"], "manifest": item["manifest"],
+            "abi_declarations": item["abi_declarations"], "object": item["object"],
+        } for item in dependency_objects)
         plan_data["linker"] = {"status": "succeeded", "root_package": target_package.name,
                           "output": str(output), "size": output.stat().st_size,
                           "sha256": sha256_file(output), "toolchain": toolchain,
                           "link_inputs": link_input_identity,
-                          "package_objects": [{"path": str(path), "sha256": sha256_file(path)}
-                                              for path in dependency_objects]}
+                          "response": linker_response,
+                          "package_objects": [item["object"] for item in dependency_objects]}
         write_atomic(build_root / args.target / "nvp-build.json",
                      json.dumps(plan_data, indent=2, ensure_ascii=False) + "\n")
         print(build_root / args.target / "nvp-build.json")

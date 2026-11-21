@@ -1,4 +1,5 @@
 """Exercise NVP, the real NVC/backend, and an explicitly fake NVLD boundary."""
+import hashlib
 import json
 import pathlib
 import subprocess
@@ -16,7 +17,7 @@ backend = pathlib.Path(sys.argv[2]).resolve()
 
 def tool(path, body):
     path.write_text(
-        f"#!{sys.executable}\nimport json,pathlib,sys\na=sys.argv[1:]\n{body}",
+        f"#!{sys.executable}\nimport hashlib,json,pathlib,sys\na=sys.argv[1:]\n{body}",
         encoding="utf-8")
     path.chmod(0o755)
 
@@ -38,12 +39,18 @@ with tempfile.TemporaryDirectory(prefix="nvp real backend handoff ") as temporar
          "obj=pathlib.Path(a[3]); decl=json.loads(pathlib.Path(a[4]).read_text())\n"
          "assert obj.read_bytes().startswith(b'\\x7fELF')\n"
          f"pathlib.Path({str(bind_log)!r}).write_text(json.dumps({{'package': decl['package']['name']}}))\n"
-         "pathlib.Path(a[5]).write_bytes(obj.read_bytes())\n")
+         "out=pathlib.Path(a[5]); out.write_bytes(obj.read_bytes()); data=out.read_bytes()\n"
+         "print(json.dumps({'schema':1,'status':'ok','path':str(out),"
+         "'digest':'sha256:'+hashlib.sha256(data).hexdigest(),'size':len(data),"
+         "'already-bound':False,'warning':''}))\n")
     linker = root / "nvld-compiler-link-test-double"
     tool(linker,
          "if a==['--version']: print('nvld-compiler-link test-double 1'); raise SystemExit(0)\n"
          "out=pathlib.Path(a[a.index('--output')+1]); out.write_bytes(b'NVLD TEST DOUBLE IMAGE')\n"
-         "print(json.dumps({'status':'ok','test_double':True}))\n")
+         "data=out.read_bytes()\n"
+         "print(json.dumps({'schema':1,'status':'ok','diagnostics':[],'request-id':'test',"
+         "'outputs':[{'path':str(out),'kind':'executable','size':len(data),"
+         "'digest':'sha256:'+hashlib.sha256(data).hexdigest()}]}))\n")
     sdk, runtime = write_link_inputs(root)
     nvld = write_fake_nvld(root / "nvld")
     output = root / "smoke-image"

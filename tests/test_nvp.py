@@ -93,6 +93,20 @@ class NvpTest(unittest.TestCase):
         }), encoding="utf-8")
         return sdk, runtime
 
+    def write_link_response_tool(self, path):
+        path.write_text(
+            "#!/usr/bin/env python3\nimport hashlib,json,pathlib,sys\n"
+            "if sys.argv[1:] == ['--version']:\n"
+            "    print('linker test'); raise SystemExit(0)\n"
+            "out=pathlib.Path(sys.argv[sys.argv.index('--output')+1])\n"
+            "data=out.read_bytes()\n"
+            "print(json.dumps({'schema':1,'status':'ok','diagnostics':[],"
+            "'request-id':'test','outputs':[{'path':str(out),'kind':'executable',"
+            "'size':len(data),'digest':'sha256:'+hashlib.sha256(data).hexdigest()}]}))\n",
+            encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
     def test_resolve_writes_stable_lock_for_path_dependency(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -323,17 +337,22 @@ class NvpTest(unittest.TestCase):
             root = Path(temporary)
             self.make_package(root, "app")
             nvc = root / "nvc-stub"
-            nvc.write_text("#!/usr/bin/env python3\nimport pathlib,sys\n"
+            nvc.write_text("#!/usr/bin/env python3\nimport hashlib,json,pathlib,sys\n"
                            "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
-                           "out=pathlib.Path(sys.argv[sys.argv.index('-o')+1]); out.write_bytes(b'ELF-test')\n",
+                           "out=pathlib.Path(sys.argv[sys.argv.index('-o')+1]); out.write_bytes(b'ELF-test')\n"
+                           "data=out.read_bytes()\n"
+                           "print(json.dumps({'schema':1,'status':'ok','diagnostics':[],'request-id':'test',"
+                           "'outputs':[{'path':str(out),'kind':'executable','size':len(data),"
+                           "'digest':'sha256:'+hashlib.sha256(data).hexdigest()}]}))\n",
                            encoding="utf-8")
             nvc.chmod(0o755)
             tools = []
-            for name in ("backend", "binder", "compiler-link"):
+            for name in ("backend", "binder"):
                 tool = root / name
                 tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
                 tool.chmod(0o755)
                 tools.append(tool)
+            compiler_link = self.write_link_response_tool(root / "compiler-link")
             nvld_main = self.make_nvld_main(root)
             sdk, runtime = self.make_link_inputs(root)
             output = root / "app"
@@ -341,7 +360,7 @@ class NvpTest(unittest.TestCase):
                              "--link", "--entrypoint", "--nvc", str(nvc),
                              "--backend", str(tools[0]), "--nvld", str(nvld_main),
                              "--nvld-object-bind", str(tools[1]),
-                             "--nvld-compiler-link", str(tools[2]), "--sdk", str(sdk),
+                             "--nvld-compiler-link", str(compiler_link), "--sdk", str(sdk),
                              "--runtime-interface", str(runtime), "--output", str(output))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output.read_bytes(), b"ELF-test")
@@ -360,29 +379,66 @@ class NvpTest(unittest.TestCase):
             backend.chmod(0o755)
             nvc = root / "nvc-stub"
             nvc.write_text(
-                "#!/usr/bin/env python3\nimport pathlib,sys\n"
+                "#!/usr/bin/env python3\nimport hashlib,json,pathlib,sys\n"
                 "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
                 "backend=pathlib.Path(sys.argv[sys.argv.index('--backend')+1])\n"
                 "backend.write_text('#!/bin/sh\\necho backend-v2\\n')\n"
-                "out=pathlib.Path(sys.argv[sys.argv.index('-o')+1]); out.write_bytes(b'ELF-test')\n",
+                "out=pathlib.Path(sys.argv[sys.argv.index('-o')+1]); out.write_bytes(b'ELF-test')\n"
+                "data=out.read_bytes()\n"
+                "print(json.dumps({'schema':1,'status':'ok','diagnostics':[],'request-id':'test',"
+                "'outputs':[{'path':str(out),'kind':'executable','size':len(data),"
+                "'digest':'sha256:'+hashlib.sha256(data).hexdigest()}]}))\n",
                 encoding="utf-8")
             nvc.chmod(0o755)
             tools = []
-            for name in ("binder", "compiler-link"):
+            for name in ("binder",):
                 tool = root / name
                 tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
                 tool.chmod(0o755)
                 tools.append(tool)
+            compiler_link = self.write_link_response_tool(root / "compiler-link")
             nvld_main = self.make_nvld_main(root)
             sdk, runtime = self.make_link_inputs(root)
             result = run_nvp("build", "--manifest", str(root / "nvp.toml"),
                 "--link", "--entrypoint", "--nvc", str(nvc), "--backend", str(backend),
                 "--nvld", str(nvld_main),
-                "--nvld-object-bind", str(tools[0]), "--nvld-compiler-link", str(tools[1]),
+                "--nvld-object-bind", str(tools[0]), "--nvld-compiler-link", str(compiler_link),
                 "--sdk", str(sdk), "--runtime-interface", str(runtime),
                 "--output", str(root / "app-executable"))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("NVP-E-TOOLCHAIN", result.stderr)
+
+    def test_link_rejects_unverified_linker_response(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_package(root, "app")
+            nvc = root / "nvc-stub"
+            nvc.write_text(
+                "#!/usr/bin/env python3\nimport json,pathlib,sys\n"
+                "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
+                "out=pathlib.Path(sys.argv[sys.argv.index('-o')+1]); out.write_bytes(b'ELF-test')\n"
+                "print(json.dumps({'schema':1,'status':'ok','diagnostics':[],'request-id':'test',"
+                "'outputs':[{'path':str(out),'kind':'executable','size':8,"
+                "'digest':'sha256:'+'0'*64}]}))\n", encoding="utf-8")
+            nvc.chmod(0o755)
+            tools = []
+            for name in ("backend", "binder"):
+                tool = root / name
+                tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
+                tool.chmod(0o755)
+                tools.append(tool)
+            sdk, runtime = self.make_link_inputs(root)
+            result = run_nvp(
+                "build", "--manifest", str(root / "nvp.toml"), "--link",
+                "--entrypoint", "--nvc", str(nvc), "--backend", str(tools[0]),
+                "--nvld", str(self.make_nvld_main(root)),
+                "--nvld-object-bind", str(tools[1]),
+                "--nvld-compiler-link", str(self.write_link_response_tool(root / "compiler-link")),
+                "--sdk", str(sdk), "--runtime-interface", str(runtime),
+                "--output", str(root / "app-executable"))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("NVP-E-LINK", result.stderr)
+            self.assertIn("digest does not match", result.stderr)
 
     def test_explicit_link_pipeline_binds_nova_dependency(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -393,7 +449,11 @@ class NvpTest(unittest.TestCase):
             nvc.write_text("#!/usr/bin/env python3\nimport hashlib,json,pathlib,sys\n"
                 "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
                 "key='--output' if '--output' in sys.argv else '-o'; out=pathlib.Path(sys.argv[sys.argv.index(key)+1])\n"
-                "if '--emit=exe' in sys.argv: out.write_bytes(b'ELF-test'); raise SystemExit(0)\n"
+                "if '--emit=exe' in sys.argv:\n"
+                " out.write_bytes(b'ELF-test'); data=out.read_bytes()\n"
+                " print(json.dumps({'schema':1,'status':'ok','diagnostics':[],'request-id':'test',"
+                "'outputs':[{'path':str(out),'kind':'executable','size':len(data),"
+                "'digest':'sha256:'+hashlib.sha256(data).hexdigest()}]})); raise SystemExit(0)\n"
                 "man=pathlib.Path(sys.argv[sys.argv.index('--manifest')+1]); abi=pathlib.Path(sys.argv[sys.argv.index('--abi-declarations')+1])\n"
                 "ir=b'; fake ir\\n'; h=14695981039346656037\n"
                 "for b in ir: h=((h^b)*1099511628211)&((1<<64)-1)\n"
@@ -407,19 +467,20 @@ class NvpTest(unittest.TestCase):
                 encoding="utf-8")
             backend.chmod(0o755)
             binder = root / "binder"
-            binder.write_text("#!/usr/bin/env python3\nimport pathlib,sys\n"
+            binder.write_text("#!/usr/bin/env python3\nimport hashlib,json,pathlib,sys\n"
                 "if '--version' in sys.argv: print('binder test'); raise SystemExit(0)\n"
-                "pathlib.Path(sys.argv[-1]).write_bytes(b'BOUND')\n", encoding="utf-8")
+                "out=pathlib.Path(sys.argv[-1]); out.write_bytes(b'BOUND'); data=out.read_bytes()\n"
+                "print(json.dumps({'schema':1,'status':'ok','path':str(out),"
+                "'digest':'sha256:'+hashlib.sha256(data).hexdigest(),'size':len(data),"
+                "'already-bound':False,'warning':''}))\n", encoding="utf-8")
             binder.chmod(0o755)
-            nvld = root / "compiler-link"
-            nvld.write_text("#!/bin/sh\necho nvld-test\n", encoding="utf-8")
-            nvld.chmod(0o755)
+            compiler_link = self.write_link_response_tool(root / "compiler-link")
             nvld_main = self.make_nvld_main(root)
             sdk, runtime = self.make_link_inputs(root)
             result = run_nvp("build", "--manifest", str(root / "app/nvp.toml"),
                 "--link", "--entrypoint", "--nvc", str(nvc), "--backend", str(backend),
                 "--nvld", str(nvld_main),
-                "--nvld-object-bind", str(binder), "--nvld-compiler-link", str(nvld),
+                "--nvld-object-bind", str(binder), "--nvld-compiler-link", str(compiler_link),
                 "--sdk", str(sdk), "--runtime-interface", str(runtime),
                 "--output", str(root / "app/app"))
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -433,24 +494,29 @@ class NvpTest(unittest.TestCase):
             root = Path(temporary)
             self.make_package(root, "app")
             nvc = root / "nvc-stub"
-            nvc.write_text("#!/usr/bin/env python3\nimport pathlib,sys\n"
+            nvc.write_text("#!/usr/bin/env python3\nimport hashlib,json,pathlib,sys\n"
                 "if '--version' in sys.argv: print('nvc test'); raise SystemExit(0)\n"
                 "key='--output' if '--output' in sys.argv else '-o'; out=pathlib.Path(sys.argv[sys.argv.index(key)+1])\n"
-                "out.write_text('#!/bin/sh\\n[ \\\"$1\\\" = hello ] || exit 99\\nexit 17\\n'); out.chmod(0o755)\n",
+                "out.write_text('#!/bin/sh\\n[ \\\"$1\\\" = hello ] || exit 99\\nexit 17\\n'); out.chmod(0o755)\n"
+                "data=out.read_bytes()\n"
+                "print(json.dumps({'schema':1,'status':'ok','diagnostics':[],'request-id':'test',"
+                "'outputs':[{'path':str(out),'kind':'executable','size':len(data),"
+                "'digest':'sha256:'+hashlib.sha256(data).hexdigest()}]}))\n",
                 encoding="utf-8")
             nvc.chmod(0o755)
             tools = []
-            for name in ("backend", "binder", "compiler-link"):
+            for name in ("backend", "binder"):
                 tool = root / name
                 tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
                 tool.chmod(0o755)
                 tools.append(tool)
+            compiler_link = self.write_link_response_tool(root / "compiler-link")
             nvld_main = self.make_nvld_main(root)
             sdk, runtime = self.make_link_inputs(root)
             result = run_nvp("run", "--manifest", str(root / "nvp.toml"),
                 "--entrypoint", "--nvc", str(nvc), "--backend", str(tools[0]),
                 "--nvld", str(nvld_main),
-                "--nvld-object-bind", str(tools[1]), "--nvld-compiler-link", str(tools[2]),
+                "--nvld-object-bind", str(tools[1]), "--nvld-compiler-link", str(compiler_link),
                 "--sdk", str(sdk), "--runtime-interface", str(runtime), "--", "hello")
             self.assertEqual(result.returncode, 17, result.stderr)
             self.assertFalse((root / ".nvp" / "build" / "x86_64-unknown-linux-gnu" / "app").exists())

@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
 
     def tool(name: str, body: str) -> pathlib.Path:
         path = root / name
-        path.write_text("#!" + sys.executable + "\nimport pathlib,sys,json\na=sys.argv[1:]\n" + body,
+        path.write_text("#!" + sys.executable + "\nimport hashlib,pathlib,sys,json\na=sys.argv[1:]\n" + body,
                         encoding="utf-8")
         path.chmod(0o700)
         return path
@@ -59,9 +59,17 @@ with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
     binder = tool("binder", "assert a[:2]==['--declarations','--runtime-interface']\n"
                   "decl=json.loads(pathlib.Path(a[4]).read_text())\n"
                   "assert decl['schema']==1 and decl['package']['name'] in ('app','core','tool')\n"
-                  "pathlib.Path(a[5]).write_bytes(pathlib.Path(a[3]).read_bytes())\n")
+                  "out=pathlib.Path(a[5]); out.write_bytes(pathlib.Path(a[3]).read_bytes())\n"
+                  "data=out.read_bytes()\n"
+                  "print(json.dumps({'schema':1,'status':'ok','path':str(out),"
+                  "'digest':'sha256:'+hashlib.sha256(data).hexdigest(),'size':len(data),"
+                  "'already-bound':False,'warning':''}))\n")
     linker = tool("linker", "assert '--root-package' in a and '--application' in a and '--package' in a\n"
-                  "pathlib.Path(a[a.index('--output')+1]).write_bytes(b'LINKED TEST IMAGE')\n")
+                  "out=pathlib.Path(a[a.index('--output')+1]); out.write_bytes(b'LINKED TEST IMAGE')\n"
+                  "data=out.read_bytes()\n"
+                  "print(json.dumps({'schema':1,'status':'ok','diagnostics':[],'request-id':'test',"
+                  "'outputs':[{'path':str(out),'kind':'executable','size':len(data),"
+                  "'digest':'sha256:'+hashlib.sha256(data).hexdigest()}]}))\n")
     nvld = write_fake_nvld(root / "nvld")
     sdk, runtime = write_link_inputs(root)
     output = app / "tool-executable"
