@@ -1397,6 +1397,38 @@ def write_plan(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
     return output
 
 
+def write_link_failure(plan_path: Path, stage: str, error: NvpError,
+                       root_package: Package, output: Path) -> None:
+    """Record an attempted link that did not produce a verified executable."""
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if stage == "tools":
+        status = "unavailable"
+    elif stage in ("capabilities", "link_inputs"):
+        status = "rejected"
+    else:
+        status = "failed"
+    state: dict[str, Any] = {"present": output.is_file()}
+    if state["present"]:
+        state["size"] = output.stat().st_size
+        state["sha256"] = sha256_file(output)
+    plan["linker"] = {
+        "status": status,
+        "required": "nvld",
+        "stage": stage,
+        "error": {"code": error.code, "message": str(error)},
+        "root_package": root_package.name,
+        "output": str(output),
+        "output_state": state,
+    }
+    try:
+        write_atomic(plan_path, json.dumps(plan, indent=2, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def compile_graph(graph: ResolvedGraph, build_root: Path, target: str, abi: str,
                   nvc: str, entrypoint: bool, backend: str | None,
                   backend_bridge: Path, passes: list[str]) -> None:
@@ -2199,86 +2231,96 @@ def command_build(args: argparse.Namespace) -> int:
         compile_native_graph(graph, build_root, args.target, args.abi,
                              args.native_cc, args.native_cxx, plan)
     if args.link:
-        if not args.nvc or not args.backend:
-            raise fail("NVP-E-LINKER", "--link requires --nvc and --backend")
-        required = (args.nvld, args.nvld_object_bind, args.nvld_compiler_link,
-                    args.sdk, args.runtime_interface)
-        if any(not item for item in required):
-            raise fail("NVP-E-LINKER", "--link requires explicit NVLD tools, SDK and Runtime interface")
-        if not args.entrypoint:
-            raise fail("NVP-E-LINKER", "--link requires explicit --entrypoint")
-        nvld_identity = _nvld_capabilities(args.nvld, args.target, args.abi)
-        link_input_identity = _link_input_identity(
-            Path(args.sdk), Path(args.runtime_interface), args.target, args.abi)
-        dependency_objects = compile_link_dependencies(
-            graph, build_root, args.target, args.nvc, args.backend,
-            args.nvld_object_bind, args.runtime_interface, target_package)
-        _verify_package_snapshot(target_package)
-        toolchain = {
-            "nvc": _tool_metadata(args.nvc),
-            "backend": _tool_metadata(args.backend),
-            "nvld": nvld_identity,
-            "nvld_object_bind": _tool_metadata(args.nvld_object_bind),
-            "nvld_compiler_link": _tool_metadata(args.nvld_compiler_link),
-        }
         output = canonical(Path(args.output or (root / target_package.name)))
-        command = [args.nvc, "--emit=exe", "--target", args.target,
-                   "--package", target_package.name,
-                   "--abi-package-origin", "local:" + target_package.name,
-                   "--abi-package-version", target_package.version,
-                   "--backend", args.backend,
-                   "--nvld-object-bind", args.nvld_object_bind,
-                   "--nvld-compiler-link", args.nvld_compiler_link,
-                   "--sdk", args.sdk, "--runtime-interface", args.runtime_interface,
-                   "-o", str(output)]
-        if args.build_directory:
-            command.extend(("--build-directory", args.build_directory))
-        if args.link_cache_directory:
-            command.extend(("--link-cache-directory", args.link_cache_directory))
-        if args.link_map:
-            command.extend(("--link-map", args.link_map))
-        if args.link_trace:
-            command.extend(("--link-trace", args.link_trace))
-        for item in dependency_objects:
-            command.extend(("--link-package", item["object"]["path"]))
-        command.extend(str(path) for path in target_package.modules())
-        result = subprocess.run(command, capture_output=True, text=True, check=False,
-                                stdin=subprocess.DEVNULL)
-        if result.returncode:
-            detail = (result.stderr or result.stdout).strip().splitlines()
-            suffix = f": {detail[-1][:500]}" if detail else ""
-            raise fail("NVP-E-LINKER",
-                       f"nvc/NVLD executable pipeline failed with exit {result.returncode}{suffix}")
-        linker_response = _verify_linker_response(
-            _parse_json_object(result.stdout, "NVP-E-LINK", "NVLD link"),
-            output)
-        if result.stdout.strip():
-            print(result.stdout.strip())
-        for executable, metadata in ((args.nvc, toolchain["nvc"]),
-                                     (args.backend, toolchain["backend"]),
-                                     (args.nvld_object_bind, toolchain["nvld_object_bind"]),
-                                     (args.nvld_compiler_link, toolchain["nvld_compiler_link"])):
-            _verify_tool_snapshot(executable, metadata)
-        _verify_tool_digest(args.nvld, toolchain["nvld"])
-        if not output.is_file() or output.stat().st_size == 0:
-            raise fail("NVP-E-LINKER", "linker reported success without producing the executable")
-        plan_data = json.loads(plan.read_text(encoding="utf-8"))
-        plan_data["toolchain"].update(toolchain)
-        plan_data["link_inputs"].extend({
-            "package": item["package"], "role": "package", "version": item["version"],
-            "ir": item["ir"], "manifest": item["manifest"],
-            "abi_declarations": item["abi_declarations"], "object": item["object"],
-        } for item in dependency_objects)
-        plan_data["linker"] = {"status": "succeeded", "root_package": target_package.name,
-                          "output": str(output), "size": output.stat().st_size,
-                          "sha256": sha256_file(output), "toolchain": toolchain,
-                          "link_inputs": link_input_identity,
-                          "response": linker_response,
-                          "package_objects": [item["object"] for item in dependency_objects]}
-        write_atomic(build_root / args.target / "nvp-build.json",
-                     json.dumps(plan_data, indent=2, ensure_ascii=False) + "\n")
-        print(build_root / args.target / "nvp-build.json")
-        return 0
+        stage = "tools"
+        try:
+            if not args.nvc or not args.backend:
+                raise fail("NVP-E-LINKER", "--link requires --nvc and --backend")
+            required = (args.nvld, args.nvld_object_bind, args.nvld_compiler_link,
+                        args.sdk, args.runtime_interface)
+            if any(not item for item in required):
+                raise fail("NVP-E-LINKER", "--link requires explicit NVLD tools, SDK and Runtime interface")
+            if not args.entrypoint:
+                raise fail("NVP-E-LINKER", "--link requires explicit --entrypoint")
+            stage = "capabilities"
+            nvld_identity = _nvld_capabilities(args.nvld, args.target, args.abi)
+            stage = "link_inputs"
+            link_input_identity = _link_input_identity(
+                Path(args.sdk), Path(args.runtime_interface), args.target, args.abi)
+            stage = "dependencies"
+            dependency_objects = compile_link_dependencies(
+                graph, build_root, args.target, args.nvc, args.backend,
+                args.nvld_object_bind, args.runtime_interface, target_package)
+            _verify_package_snapshot(target_package)
+            toolchain = {
+                "nvc": _tool_metadata(args.nvc),
+                "backend": _tool_metadata(args.backend),
+                "nvld": nvld_identity,
+                "nvld_object_bind": _tool_metadata(args.nvld_object_bind),
+                "nvld_compiler_link": _tool_metadata(args.nvld_compiler_link),
+            }
+            stage = "link"
+            command = [args.nvc, "--emit=exe", "--target", args.target,
+                       "--package", target_package.name,
+                       "--abi-package-origin", "local:" + target_package.name,
+                       "--abi-package-version", target_package.version,
+                       "--backend", args.backend,
+                       "--nvld-object-bind", args.nvld_object_bind,
+                       "--nvld-compiler-link", args.nvld_compiler_link,
+                       "--sdk", args.sdk, "--runtime-interface", args.runtime_interface,
+                       "-o", str(output)]
+            if args.build_directory:
+                command.extend(("--build-directory", args.build_directory))
+            if args.link_cache_directory:
+                command.extend(("--link-cache-directory", args.link_cache_directory))
+            if args.link_map:
+                command.extend(("--link-map", args.link_map))
+            if args.link_trace:
+                command.extend(("--link-trace", args.link_trace))
+            for item in dependency_objects:
+                command.extend(("--link-package", item["object"]["path"]))
+            command.extend(str(path) for path in target_package.modules())
+            result = subprocess.run(command, capture_output=True, text=True, check=False,
+                                    stdin=subprocess.DEVNULL)
+            if result.returncode:
+                detail = (result.stderr or result.stdout).strip().splitlines()
+                suffix = f": {detail[-1][:500]}" if detail else ""
+                raise fail("NVP-E-LINKER",
+                           f"nvc/NVLD executable pipeline failed with exit {result.returncode}{suffix}")
+            stage = "verification"
+            linker_response = _verify_linker_response(
+                _parse_json_object(result.stdout, "NVP-E-LINK", "NVLD link"),
+                output)
+            if result.stdout.strip():
+                print(result.stdout.strip())
+            for executable, metadata in ((args.nvc, toolchain["nvc"]),
+                                         (args.backend, toolchain["backend"]),
+                                         (args.nvld_object_bind, toolchain["nvld_object_bind"]),
+                                         (args.nvld_compiler_link, toolchain["nvld_compiler_link"])):
+                _verify_tool_snapshot(executable, metadata)
+            _verify_tool_digest(args.nvld, toolchain["nvld"])
+            if not output.is_file() or output.stat().st_size == 0:
+                raise fail("NVP-E-LINKER", "linker reported success without producing the executable")
+            plan_data = json.loads(plan.read_text(encoding="utf-8"))
+            plan_data["toolchain"].update(toolchain)
+            plan_data["link_inputs"].extend({
+                "package": item["package"], "role": "package", "version": item["version"],
+                "ir": item["ir"], "manifest": item["manifest"],
+                "abi_declarations": item["abi_declarations"], "object": item["object"],
+            } for item in dependency_objects)
+            plan_data["linker"] = {"status": "succeeded", "root_package": target_package.name,
+                              "output": str(output), "size": output.stat().st_size,
+                              "sha256": sha256_file(output), "toolchain": toolchain,
+                              "link_inputs": link_input_identity,
+                              "response": linker_response,
+                              "package_objects": [item["object"] for item in dependency_objects]}
+            write_atomic(build_root / args.target / "nvp-build.json",
+                         json.dumps(plan_data, indent=2, ensure_ascii=False) + "\n")
+            print(build_root / args.target / "nvp-build.json")
+            return 0
+        except NvpError as error:
+            write_link_failure(plan, stage, error, target_package, output)
+            raise
     print(plan)
     if not args.allow_dev_link:
         print("nvp: prepared artifacts; linker options were not provided, no executable was produced",
