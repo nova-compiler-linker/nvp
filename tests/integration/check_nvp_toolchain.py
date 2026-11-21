@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from link_fixtures import write_fake_nvld, write_link_inputs
+
 if os.name != "posix":
     print("NVP/NVC subprocess integration requires POSIX")
     raise SystemExit(0)
@@ -60,14 +62,13 @@ with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
                   "pathlib.Path(a[5]).write_bytes(pathlib.Path(a[3]).read_bytes())\n")
     linker = tool("linker", "assert '--root-package' in a and '--application' in a and '--package' in a\n"
                   "pathlib.Path(a[a.index('--output')+1]).write_bytes(b'LINKED TEST IMAGE')\n")
-    sdk = root / "sdk.json"
-    runtime = root / "runtime-interface.json"
-    sdk.write_text("{}", encoding="utf-8")
-    runtime.write_text("{}", encoding="utf-8")
+    nvld = write_fake_nvld(root / "nvld")
+    sdk, runtime = write_link_inputs(root)
     output = app / "tool-executable"
     command = [sys.executable, str(nvp), "build", "--manifest", str(manifest),
                "--link", "--workspace-member", "tool", "--entrypoint",
                "--nvc", str(nvc), "--backend", str(backend),
+               "--nvld", str(nvld),
                "--nvld-object-bind", str(binder), "--nvld-compiler-link", str(linker),
                "--sdk", str(sdk), "--runtime-interface", str(runtime),
                "--output", str(output)]
@@ -81,3 +82,6 @@ with tempfile.TemporaryDirectory(prefix="nvp nvc link ") as temporary:
     assert report["toolchain"]["nvc"]["version"] == "nvc 0.1.0"
     assert report["linker"]["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
     assert len(report["linker"]["package_objects"]) == 1
+    assert report["linker"]["toolchain"]["nvld"]["version"] == "test-double 1"
+    assert (report["linker"]["link_inputs"]["sdk"]["sha256"]
+            == hashlib.sha256(sdk.read_bytes()).hexdigest())

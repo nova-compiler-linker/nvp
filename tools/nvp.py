@@ -35,6 +35,8 @@ VERSION_RE = re.compile(
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SUPPORTED_TARGET = "x86_64-unknown-linux-gnu"
 SUPPORTED_ABI = "nova-runtime-v1"
+NVLD_PROTOCOL_ABI = "nvc-nova-2.0-elf-v1"
+NVLD_REQUIRED_EXTENSION = "nvc-2.0-static-link"
 NVP_VERSION = "0.1.0"
 LOCK_FORMAT = 2
 
@@ -1760,12 +1762,134 @@ def _verify_tool_snapshot(executable: str, snapshot: dict[str, Any]) -> None:
         raise fail("NVP-E-TOOLCHAIN", f"tool changed during build: {executable}")
 
 
+def _verify_tool_digest(executable: str, snapshot: dict[str, Any]) -> None:
+    path = canonical(Path(executable))
+    if (str(path) != snapshot.get("path") or not path.is_file()
+            or sha256_file(path) != snapshot.get("sha256")):
+        raise fail("NVP-E-TOOLCHAIN", f"tool changed during build: {executable}")
+
+
 def _tool_metadata(executable: str) -> dict[str, Any]:
     resolved = shutil.which(executable) or executable
     path = canonical(Path(resolved))
     digest = sha256_file(path) if path.is_file() else None
     return {"path": str(path), "sha256": digest,
             "version": _tool_version([executable, "--version"])}
+
+
+def _read_json_document(path: Path, code: str, description: str) -> Any:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise fail(code, f"cannot read {description} {path}: {error}") from error
+    try:
+        return json.loads(text, object_pairs_hook=_unique_json_object)
+    except ValueError as error:
+        raise fail(code, f"invalid {description} {path}: {error}") from error
+
+
+def _run_json_tool(command: list[str], code: str, description: str) -> dict[str, Any]:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False,
+                                stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise fail(code, f"cannot run {description}: {error}") from error
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        suffix = f": {detail[-1][:500]}" if detail else ""
+        raise fail(code, f"{description} failed with exit {result.returncode}{suffix}")
+    output = result.stdout.strip()
+    if not output:
+        raise fail(code, f"{description} produced no JSON response")
+    try:
+        value = json.loads(output, object_pairs_hook=_unique_json_object)
+    except ValueError as error:
+        raise fail(code, f"{description} produced invalid JSON: {error}") from error
+    if not isinstance(value, dict):
+        raise fail(code, f"{description} response must be a JSON object")
+    return value
+
+
+def _nvld_capabilities(executable: str, target: str, abi: str) -> dict[str, Any]:
+    path = canonical(Path(executable))
+    capabilities = _run_json_tool([executable, "--capabilities"], "NVP-E-LINKER",
+                                  "NVLD capabilities query")
+    if capabilities.get("schema") != 1:
+        raise fail("NVP-E-LINKER", "NVLD capabilities must use schema 1")
+    if capabilities.get("tool") != "nvld":
+        raise fail("NVP-E-LINKER", "NVLD capabilities identify a different tool")
+    for key, required, label in (("operations", "link", "operation"),
+                                 ("targets", target, "target"),
+                                 ("abi", NVLD_PROTOCOL_ABI, "ABI"),
+                                 ("runtime", abi, "Runtime family"),
+                                 ("extensions", NVLD_REQUIRED_EXTENSION, "extension")):
+        values = capabilities.get(key)
+        if not isinstance(values, list) or required not in values:
+            raise fail("NVP-E-LINKER",
+                       f"NVLD does not advertise required {label} '{required}'")
+    version = capabilities.get("version")
+    if not isinstance(version, str) or not version:
+        raise fail("NVP-E-LINKER", "NVLD capabilities omit the tool version")
+    return {"path": str(path), "sha256": sha256_file(path), "version": version,
+            "protocol": {"schema": 1, "abi": NVLD_PROTOCOL_ABI,
+                         "extension": NVLD_REQUIRED_EXTENSION},
+            "capabilities": capabilities}
+
+
+def _link_input_identity(sdk_path: Path, runtime_interface_path: Path,
+                         target: str, abi: str) -> dict[str, Any]:
+    sdk_path = canonical(sdk_path)
+    runtime_interface_path = canonical(runtime_interface_path)
+    sdk = _read_json_document(sdk_path, "NVP-E-ABI", "SDK descriptor")
+    interface = _read_json_document(runtime_interface_path, "NVP-E-ABI",
+                                    "Runtime interface")
+    if not isinstance(sdk, dict) or sdk.get("schema") != 1:
+        raise fail("NVP-E-ABI", "SDK descriptor must use schema 1")
+    if sdk.get("triple") != target:
+        raise fail("NVP-E-ABI", f"SDK target triple is not {target}")
+    target_description = sdk.get("target")
+    if (not isinstance(target_description, dict)
+            or target_description.get("profile") != "x86_64-linux-gnu"
+            or target_description.get("abi") != NVLD_PROTOCOL_ABI):
+        raise fail("NVP-E-ABI", "SDK target is not the NVLD x86_64 GNU profile")
+    runtime = target_description.get("runtime")
+    if not isinstance(runtime, dict) or runtime.get("family") != abi:
+        raise fail("NVP-E-ABI", f"SDK Runtime family is not {abi}")
+    if not isinstance(sdk.get("runtime-version"), str) or not sdk["runtime-version"]:
+        raise fail("NVP-E-ABI", "SDK descriptor omits the Runtime version")
+    if not isinstance(sdk.get("libraries"), list):
+        raise fail("NVP-E-ABI", "SDK descriptor must list libraries")
+    digests: set[str] = set()
+    for library in sdk["libraries"]:
+        entries = library.get("group") if isinstance(library, dict) else None
+        if not isinstance(entries, list):
+            entries = [library]
+        for entry in entries:
+            if isinstance(entry, dict) and isinstance(entry.get("digest"), str):
+                digests.add(entry["digest"])
+    if not isinstance(interface, dict) or interface.get("schema") != 1:
+        raise fail("NVP-E-ABI", "Runtime interface must use schema 1")
+    if interface.get("target") != target:
+        raise fail("NVP-E-ABI", f"Runtime interface target is not {target}")
+    if interface.get("abi-family") != abi:
+        raise fail("NVP-E-ABI", f"Runtime interface family is not {abi}")
+    if interface.get("logical-type-policy") != "native-c-abi-v1":
+        raise fail("NVP-E-ABI", "Runtime interface uses an unsupported logical type policy")
+    if not isinstance(interface.get("provides"), list):
+        raise fail("NVP-E-ABI", "Runtime interface must list provided entities")
+    archive_digest = interface.get("archive-digest")
+    if not isinstance(archive_digest, str) or archive_digest not in digests:
+        raise fail("NVP-E-ABI",
+                   "Runtime interface archive is not part of the selected SDK")
+    return {
+        "sdk": {"path": str(sdk_path), "sha256": sha256_file(sdk_path),
+                "runtime_version": sdk["runtime-version"], "triple": target,
+                "protocol_abi": NVLD_PROTOCOL_ABI},
+        "runtime_interface": {"path": str(runtime_interface_path),
+                              "sha256": sha256_file(runtime_interface_path),
+                              "archive_digest": archive_digest,
+                              "entities": len(interface["provides"])},
+    }
 
 
 def _select_workspace_package(graph: ResolvedGraph, name: str | None) -> Package:
@@ -2008,12 +2132,15 @@ def command_build(args: argparse.Namespace) -> int:
     if args.link:
         if not args.nvc or not args.backend:
             raise fail("NVP-E-LINKER", "--link requires --nvc and --backend")
-        required = (args.nvld_object_bind, args.nvld_compiler_link,
+        required = (args.nvld, args.nvld_object_bind, args.nvld_compiler_link,
                     args.sdk, args.runtime_interface)
         if any(not item for item in required):
             raise fail("NVP-E-LINKER", "--link requires explicit NVLD tools, SDK and Runtime interface")
         if not args.entrypoint:
             raise fail("NVP-E-LINKER", "--link requires explicit --entrypoint")
+        nvld_identity = _nvld_capabilities(args.nvld, args.target, args.abi)
+        link_input_identity = _link_input_identity(
+            Path(args.sdk), Path(args.runtime_interface), args.target, args.abi)
         dependency_objects = compile_link_dependencies(
             graph, build_root, args.target, args.nvc, args.backend,
             args.nvld_object_bind, args.runtime_interface, target_package)
@@ -2021,6 +2148,7 @@ def command_build(args: argparse.Namespace) -> int:
         toolchain = {
             "nvc": _tool_metadata(args.nvc),
             "backend": _tool_metadata(args.backend),
+            "nvld": nvld_identity,
             "nvld_object_bind": _tool_metadata(args.nvld_object_bind),
             "nvld_compiler_link": _tool_metadata(args.nvld_compiler_link),
         }
@@ -2053,13 +2181,15 @@ def command_build(args: argparse.Namespace) -> int:
                                      (args.nvld_object_bind, toolchain["nvld_object_bind"]),
                                      (args.nvld_compiler_link, toolchain["nvld_compiler_link"])):
             _verify_tool_snapshot(executable, metadata)
+        _verify_tool_digest(args.nvld, toolchain["nvld"])
         if not output.is_file() or output.stat().st_size == 0:
             raise fail("NVP-E-LINKER", "linker reported success without producing the executable")
         plan_data = json.loads(plan.read_text(encoding="utf-8"))
         plan_data["toolchain"].update(toolchain)
         plan_data["linker"] = {"status": "succeeded", "root_package": target_package.name,
-                          "output": str(output),
+                          "output": str(output), "size": output.stat().st_size,
                           "sha256": sha256_file(output), "toolchain": toolchain,
+                          "link_inputs": link_input_identity,
                           "package_objects": [{"path": str(path), "sha256": sha256_file(path)}
                                               for path in dependency_objects]}
         write_atomic(build_root / args.target / "nvp-build.json",
@@ -2210,6 +2340,7 @@ def parser() -> argparse.ArgumentParser:
         item.add_argument("--native-cc", default=None)
         item.add_argument("--native-cxx", default=None)
         item.add_argument("--link", action="store_true")
+        item.add_argument("--nvld", default=None)
         item.add_argument("--nvld-object-bind", default=None)
         item.add_argument("--nvld-compiler-link", default=None)
         item.add_argument("--sdk", default=None)

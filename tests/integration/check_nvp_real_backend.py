@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 
+from link_fixtures import write_fake_nvld, write_link_inputs
+
 
 repo = pathlib.Path(__file__).resolve().parents[2]
 nvp = repo / "tools" / "nvp.py"
@@ -42,14 +44,13 @@ with tempfile.TemporaryDirectory(prefix="nvp real backend handoff ") as temporar
          "if a==['--version']: print('nvld-compiler-link test-double 1'); raise SystemExit(0)\n"
          "out=pathlib.Path(a[a.index('--output')+1]); out.write_bytes(b'NVLD TEST DOUBLE IMAGE')\n"
          "print(json.dumps({'status':'ok','test_double':True}))\n")
-    sdk = root / "sdk.json"
-    runtime = root / "runtime-interface.json"
-    sdk.write_text("{}", encoding="utf-8")
-    runtime.write_text("{}", encoding="utf-8")
+    sdk, runtime = write_link_inputs(root)
+    nvld = write_fake_nvld(root / "nvld")
     output = root / "smoke-image"
     result = subprocess.run(
         [sys.executable, str(nvp), "build", "--manifest", str(root / "nvp.toml"),
          "--link", "--entrypoint", "--nvc", str(nvc), "--backend", str(backend),
+         "--nvld", str(nvld),
          "--nvld-object-bind", str(binder), "--nvld-compiler-link", str(linker),
          "--sdk", str(sdk), "--runtime-interface", str(runtime), "--output", str(output)],
         text=True, capture_output=True, check=False)

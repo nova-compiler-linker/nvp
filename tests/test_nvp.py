@@ -58,6 +58,41 @@ class NvpTest(unittest.TestCase):
             "function main() -> int { return 0; }\n", encoding="utf-8"
         )
 
+    def make_nvld_main(self, root, capabilities=None):
+        value = capabilities if capabilities is not None else {
+            "abi": ["nvc-nova-2.0-elf-v1"],
+            "extensions": ["nvc-2.0-static-link"],
+            "operations": ["link"],
+            "runtime": ["nova-runtime-v1"],
+            "schema": 1, "targets": ["x86_64-unknown-linux-gnu"],
+            "tool": "nvld", "version": "nvld test",
+        }
+        path = root / "nvld-main"
+        path.write_text("#!/usr/bin/env python3\nimport json\n"
+                        f"print(json.dumps({value!r}))\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def make_link_inputs(self, root, archive_digest=None):
+        digest = archive_digest or "sha256:" + "1" * 64
+        sdk = root / "sdk.json"
+        runtime = root / "runtime.json"
+        sdk.write_text(json.dumps({
+            "schema": 1, "triple": "x86_64-unknown-linux-gnu",
+            "runtime-version": "1.0.0",
+            "target": {"profile": "x86_64-linux-gnu",
+                       "abi": "nvc-nova-2.0-elf-v1",
+                       "runtime": {"family": "nova-runtime-v1"}},
+            "libraries": [{"group": [{"path": "/sdk/lib.a", "digest": digest}]}],
+        }), encoding="utf-8")
+        runtime.write_text(json.dumps({
+            "schema": 1, "target": "x86_64-unknown-linux-gnu",
+            "abi-family": "nova-runtime-v1",
+            "logical-type-policy": "native-c-abi-v1",
+            "archive-digest": digest, "provides": [],
+        }), encoding="utf-8")
+        return sdk, runtime
+
     def test_resolve_writes_stable_lock_for_path_dependency(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -294,19 +329,18 @@ class NvpTest(unittest.TestCase):
                            encoding="utf-8")
             nvc.chmod(0o755)
             tools = []
-            for name in ("backend", "binder", "nvld"):
+            for name in ("backend", "binder", "compiler-link"):
                 tool = root / name
                 tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
                 tool.chmod(0o755)
                 tools.append(tool)
-            sdk = root / "sdk.json"
-            runtime = root / "runtime.json"
-            sdk.write_text("{}", encoding="utf-8")
-            runtime.write_text("{}", encoding="utf-8")
+            nvld_main = self.make_nvld_main(root)
+            sdk, runtime = self.make_link_inputs(root)
             output = root / "app"
             result = run_nvp("build", "--manifest", str(root / "nvp.toml"),
                              "--link", "--entrypoint", "--nvc", str(nvc),
-                             "--backend", str(tools[0]), "--nvld-object-bind", str(tools[1]),
+                             "--backend", str(tools[0]), "--nvld", str(nvld_main),
+                             "--nvld-object-bind", str(tools[1]),
                              "--nvld-compiler-link", str(tools[2]), "--sdk", str(sdk),
                              "--runtime-interface", str(runtime), "--output", str(output))
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -334,16 +368,16 @@ class NvpTest(unittest.TestCase):
                 encoding="utf-8")
             nvc.chmod(0o755)
             tools = []
-            for name in ("binder", "nvld"):
+            for name in ("binder", "compiler-link"):
                 tool = root / name
                 tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
                 tool.chmod(0o755)
                 tools.append(tool)
-            sdk, runtime = root / "sdk.json", root / "runtime.json"
-            sdk.write_text("{}", encoding="utf-8")
-            runtime.write_text("{}", encoding="utf-8")
+            nvld_main = self.make_nvld_main(root)
+            sdk, runtime = self.make_link_inputs(root)
             result = run_nvp("build", "--manifest", str(root / "nvp.toml"),
                 "--link", "--entrypoint", "--nvc", str(nvc), "--backend", str(backend),
+                "--nvld", str(nvld_main),
                 "--nvld-object-bind", str(tools[0]), "--nvld-compiler-link", str(tools[1]),
                 "--sdk", str(sdk), "--runtime-interface", str(runtime),
                 "--output", str(root / "app-executable"))
@@ -377,14 +411,14 @@ class NvpTest(unittest.TestCase):
                 "if '--version' in sys.argv: print('binder test'); raise SystemExit(0)\n"
                 "pathlib.Path(sys.argv[-1]).write_bytes(b'BOUND')\n", encoding="utf-8")
             binder.chmod(0o755)
-            nvld = root / "nvld"
+            nvld = root / "compiler-link"
             nvld.write_text("#!/bin/sh\necho nvld-test\n", encoding="utf-8")
             nvld.chmod(0o755)
-            sdk, runtime = root / "sdk.json", root / "runtime.json"
-            sdk.write_text("{}", encoding="utf-8")
-            runtime.write_text("{}", encoding="utf-8")
+            nvld_main = self.make_nvld_main(root)
+            sdk, runtime = self.make_link_inputs(root)
             result = run_nvp("build", "--manifest", str(root / "app/nvp.toml"),
                 "--link", "--entrypoint", "--nvc", str(nvc), "--backend", str(backend),
+                "--nvld", str(nvld_main),
                 "--nvld-object-bind", str(binder), "--nvld-compiler-link", str(nvld),
                 "--sdk", str(sdk), "--runtime-interface", str(runtime),
                 "--output", str(root / "app/app"))
@@ -406,16 +440,16 @@ class NvpTest(unittest.TestCase):
                 encoding="utf-8")
             nvc.chmod(0o755)
             tools = []
-            for name in ("backend", "binder", "nvld"):
+            for name in ("backend", "binder", "compiler-link"):
                 tool = root / name
                 tool.write_text("#!/bin/sh\necho test-tool\n", encoding="utf-8")
                 tool.chmod(0o755)
                 tools.append(tool)
-            sdk, runtime = root / "sdk.json", root / "runtime.json"
-            sdk.write_text("{}", encoding="utf-8")
-            runtime.write_text("{}", encoding="utf-8")
+            nvld_main = self.make_nvld_main(root)
+            sdk, runtime = self.make_link_inputs(root)
             result = run_nvp("run", "--manifest", str(root / "nvp.toml"),
                 "--entrypoint", "--nvc", str(nvc), "--backend", str(tools[0]),
+                "--nvld", str(nvld_main),
                 "--nvld-object-bind", str(tools[1]), "--nvld-compiler-link", str(tools[2]),
                 "--sdk", str(sdk), "--runtime-interface", str(runtime), "--", "hello")
             self.assertEqual(result.returncode, 17, result.stderr)
@@ -873,6 +907,73 @@ class NvpTest(unittest.TestCase):
                                'sources = ["native.cpp"]\n')
             result = run_nvp("resolve", "--manifest", str(root / "nvp.toml"))
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_link_requires_nvld_capabilities_and_consistent_sdk(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "project"
+            self.make_package(project, "app")
+            nvld = root / "fake-nvld"
+            capabilities = {
+                "abi": ["nvc-nova-2.0-elf-v1"],
+                "extensions": ["nvc-2.0-static-link"],
+                "operations": ["link"],
+                "runtime": ["nova-runtime-v1"],
+                "schema": 1, "targets": ["x86_64-unknown-linux-gnu"],
+                "tool": "nvld", "version": "fake-nvld 1",
+            }
+
+            def nvld_script(value):
+                nvld.write_text(
+                    "#!/usr/bin/env python3\nimport json\n"
+                    f"print(json.dumps({value!r}))\n", encoding="utf-8")
+                nvld.chmod(0o755)
+
+            nvld_script(capabilities)
+            base = ["build", "--manifest", str(project / "nvp.toml"), "--link",
+                    "--entrypoint", "--nvc", "nvc", "--backend", "backend",
+                    "--nvld", str(nvld), "--nvld-object-bind", "bind",
+                    "--nvld-compiler-link", "link", "--sdk", str(root / "sdk.json"),
+                    "--runtime-interface", str(root / "runtime.json")]
+            missing = run_nvp(*[x for i, x in enumerate(base)
+                                if x != "--nvld" and base[i - 1] != "--nvld"])
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("explicit NVLD tools", missing.stderr)
+            for key, value in (("operations", []), ("targets", ["other"]),
+                               ("abi", []), ("runtime", []), ("extensions", [])):
+                with self.subTest(field=key):
+                    altered = dict(capabilities)
+                    altered[key] = value
+                    nvld_script(altered)
+                    result = run_nvp(*base)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("does not advertise required", result.stderr)
+            nvld_script(capabilities)
+            (root / "runtime.json").write_text(
+                json.dumps({"schema": 1, "target": "x86_64-unknown-linux-gnu",
+                            "abi-family": "nova-runtime-v1",
+                            "logical-type-policy": "native-c-abi-v1",
+                            "archive-digest": "sha256:" + "1" * 64,
+                            "provides": []}), encoding="utf-8")
+            (root / "sdk.json").write_text(
+                json.dumps({"schema": 1, "triple": "x86_64-unknown-linux-gnu",
+                            "runtime-version": "1.0.0",
+                            "target": {"profile": "x86_64-linux-gnu",
+                                       "abi": "nvc-nova-2.0-elf-v1",
+                                       "runtime": {"family": "nova-runtime-v1"}},
+                            "libraries": [{"path": "/sdk/lib.a",
+                                           "digest": "sha256:" + "2" * 64}]}),
+                encoding="utf-8")
+            mismatch = run_nvp(*base)
+            self.assertNotEqual(mismatch.returncode, 0)
+            self.assertIn("not part of the selected SDK", mismatch.stderr)
+            (root / "sdk.json").write_text(
+                (root / "sdk.json").read_text(encoding="utf-8").replace("2" * 64, "1" * 64),
+                encoding="utf-8")
+            good = run_nvp(*base)
+            self.assertNotEqual(good.returncode, 0)
+            self.assertNotIn("NVP-E-ABI", good.stderr)
+            self.assertNotIn("NVP-E-LINKER:", good.stderr)
 
     def test_build_report_records_absolute_tool_paths(self):
         with tempfile.TemporaryDirectory() as temporary:

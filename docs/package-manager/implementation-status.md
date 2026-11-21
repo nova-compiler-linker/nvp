@@ -35,8 +35,10 @@
   linker 明确 unavailable，不生成可执行文件。
 - 显式 `build --link` 会为 Nova 依赖生成 IR/manifest/ABI declarations、backend 对象，
   调用 NVLD object binder 绑定，再将 package objects 与根包源码交给 `nvc --emit=exe`；
-  传入工具、SDK、Runtime interface 和输出路径必须显式指定。仅在工具成功且最终文件
-  非空后记录链接成功及 SHA-256。支持 NVC 提供的 build directory、link cache、map、
+  传入工具、SDK、Runtime interface 和输出路径必须显式指定。链接前查询
+  `nvld --capabilities`，校验协议 schema、目标、对象 ABI、Runtime family 与静态链接扩展，
+  并核对 SDK/Runtime interface 的目标、策略和 Runtime 归档摘要；结果写入构建报告。
+  仅在工具成功且最终文件非空后记录链接成功及 SHA-256。支持 NVC 提供的 build directory、link cache、map、
   trace 参数。Native 依赖目前因缺少 native ABI contract 生成而明确拒绝。
 - Workspace root 默认链接自身；可通过 `--workspace-member <name>` 选择成员作为
   executable target，该成员的传递 Nova 依赖会绑定并传递给 NVC/NVLD。
