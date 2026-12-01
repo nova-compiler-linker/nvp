@@ -1,9 +1,9 @@
 # Nova 包管理器 `nvp` 设计说明
 
-版本：0.1（实现设计稿）  
-状态：实现设计稿；Nova 依赖链接已通过真实 NVLD 验收，Native C ABI contract 仍待跨工具接口
-适用分支：`nova-package-manager`  
-规范依据：`docs/spec/` 当前版本、`docs/frontend/contract-status.md`、`docs/backend/`
+- 版本：0.1（实现设计稿）
+- 状态：实现设计稿；Nova 依赖链接已通过真实 NVLD 验收，Native C ABI contract 仍待跨工具接口
+- 适用仓库：独立 `nvp` 仓库
+- 规范依据：NVC 仓库 `docs/spec/` 当前版本、`docs/frontend/contract-status.md`、`docs/backend/`
 
 ## 1. 文档目的与状态声明
 
@@ -13,7 +13,7 @@
 
 本文档必须与以下事实保持一致：
 
-- Nova 语言的唯一实施规范来源是 `docs/spec/`；
+- Nova 语言的唯一实施规范来源是 NVC 仓库的 `docs/spec/`，本仓库不重复维护语言规范；
 - 一个 `.nova` 文件是一个模块和一个编译单元；
 - 包是目录，子目录是子包；
 - `nvp.toml` 是项目清单，`nvp.lock` 是依赖锁文件；
@@ -67,7 +67,7 @@
 - **最小权限**：包构建不默认执行网络访问、Shell 脚本或宿主写操作。
 - **阶段隔离**：解析、获取、校验、编译、链接分别有独立状态和错误上下文。
 - **显式失败**：不能用缺失依赖、未实现 linker 或 ABI 不匹配伪装成成功。
-- **规范不越界**：语言规则由 `docs/spec/` 决定，`nvp` 只组织输入和产物。
+- **规范不越界**：语言规则由 NVC 的 `docs/spec/` 决定，`nvp` 只组织输入和产物。
 
 ## 3. 工具链角色
 
