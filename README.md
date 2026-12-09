@@ -2,6 +2,8 @@
 
 `nvp` 是 Nova 语言的包管理器，负责项目清单、依赖解析、锁文件、来源校验、内容缓存、构建编排和工具链接入。它把确定的包与源码输入交给 `nvc`、backend 和 `nvld`，不自行实现 Nova 编译器、Runtime 或 ELF linker。
 
+完整的安装、配置、依赖工作流、构建交付、安全边界与验收说明见[产品与交付手册](docs/package-manager/使用手册.md)。
+
 当前实现使用 Python 3.11+ 标准库，目标 profile 固定为：
 
 - target：`x86_64-unknown-linux-gnu`
@@ -99,7 +101,7 @@ abi = "nova-runtime-v1"
   --output ./demo/demo
 ```
 
-更多参数、workspace 和失败状态见[使用手册](docs/package-manager/使用手册.md)。
+更多参数、workspace 和失败状态见[产品与交付手册](docs/package-manager/使用手册.md)。
 
 ## 常用命令
 
