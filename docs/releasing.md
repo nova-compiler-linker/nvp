@@ -7,11 +7,11 @@ NVP 是纯 Python 标准库工具，没有编译产物；发行物是确定性�
 版本号定义在 `tools/nvp.py`：
 
 ```python
-NVP_VERSION = "0.1.0"
+NVP_VERSION = "0.1.1"
 ```
 
 - 开发版本直接使用该值。
-- Git tag 为 `v<version>`，例如 `v0.1.0`。
+- Git tag 为 `v<version>`，例如 `v0.1.1`。
 - tag 去掉 `v` 后必须与 `NVP_VERSION` 一致；release 工作流会拒绝不一致。
 - 仅修复、无接口变化时提升补丁版本；新增向后兼容能力提升次版本；不兼容的 CLI/锁格式变化提升主版本。
 
@@ -41,8 +41,8 @@ nvp-<version>/
 ```sh
 python3 tools/package-release.py \
   --output dist \
-  --version 0.1.0 \
-  --tag v0.1.0 \
+  --version 0.1.1 \
+  --tag v0.1.1 \
   --require-clean
 ```
 
@@ -69,8 +69,8 @@ python3 tools/package-release.py \
 解压后直接运行：
 
 ```sh
-unzip nvp-0.1.0-src.zip
-cd nvp-0.1.0
+unzip nvp-0.1.1-src.zip
+cd nvp-0.1.1
 ./tools/nvp --version
 ```
 
