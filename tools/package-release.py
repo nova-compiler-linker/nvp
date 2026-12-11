@@ -27,6 +27,7 @@ INCLUDE = (
     "README.md",
     "LICENSE",
     "NOTICE",
+    "assets",
     "tools",
     "docs",
     "tests",
