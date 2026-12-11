@@ -217,6 +217,52 @@ class NvpTest(unittest.TestCase):
             self.assertNotEqual(unknown.returncode, 0)
             self.assertEqual((app / "nvp.lock").read_bytes(), before)
 
+
+    def test_publish_adds_local_registry_candidate_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            library = root / "lib"
+            self.make_package(library, "lib", "1.2.0")
+            registry = root / "registry"
+            registry.mkdir()
+            index = registry / "index.json"
+            first = run_nvp("publish", "--manifest", str(library / "nvp.toml"),
+                            "--registry-index", str(index))
+            self.assertEqual(first.returncode, 0, first.stderr)
+            published = json.loads(first.stdout)
+            self.assertEqual(published["package"], "lib@1.2.0")
+            archive = registry / published["archive"]
+            self.assertTrue(archive.is_file())
+            self.assertEqual(published["sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
+            index_data = json.loads(index.read_text(encoding="utf-8"))
+            self.assertEqual(index_data["format"], 1)
+            self.assertEqual(index_data["packages"]["lib"][0]["version"], "1.2.0")
+            self.assertEqual(index_data["packages"]["lib"][0]["kind"], "nova")
+            with tarfile.open(archive, "r:gz") as stream:
+                names = set(stream.getnames())
+            self.assertIn("nvp.toml", names)
+            self.assertIn("src/main.nova", names)
+            self.assertNotIn("nvp.lock", names)
+            again = run_nvp("publish", "--manifest", str(library / "nvp.toml"),
+                            "--registry-index", str(index))
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(json.loads(again.stdout)["status"], "unchanged")
+
+            app = root / "app"
+            self.make_package(app, "app")
+            manifest = app / "nvp.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") +
+                '\n[registries.default]\nindex = "../registry/index.json"\n'
+                '\n[dependencies]\nlib = { version = "^1.2.0", registry = "default" }\n',
+                encoding="utf-8")
+            resolved = run_nvp("resolve", "--manifest", str(manifest))
+            self.assertEqual(resolved.returncode, 0, resolved.stderr)
+            lock = tomllib.loads((app / "nvp.lock").read_text(encoding="utf-8"))
+            versions = {item["name"]: item["version"] for item in lock["package"]}
+            self.assertEqual(versions["lib"], "1.2.0")
+            fetched = run_nvp("fetch", "--manifest", str(manifest), "--frozen")
+            self.assertEqual(fetched.returncode, 0, fetched.stderr)
+
     def test_lockfile_is_relocatable_across_workspace_roots(self):
         with tempfile.TemporaryDirectory() as left, tempfile.TemporaryDirectory() as right:
             lock_texts = []
@@ -1125,7 +1171,7 @@ class NvpTest(unittest.TestCase):
                 (project / ".nvp/build/x86_64-unknown-linux-gnu/nvp-build.json")
                 .read_text(encoding="utf-8"))
             self.assertTrue(Path(report["toolchain"]["nvc"]["path"]).is_absolute())
-            self.assertEqual(Path(report["toolchain"]["nvc"]["path"]), fake)
+            self.assertEqual(Path(report["toolchain"]["nvc"]["path"]).resolve(), fake.resolve())
 
     def test_build_cache_hits_then_invalidates_on_source_change(self):
         with tempfile.TemporaryDirectory() as temporary:

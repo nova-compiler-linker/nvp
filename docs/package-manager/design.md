@@ -900,13 +900,13 @@ verified .o + metadata + runtime → nvld → executable
 - 已用真实 NVLD、SDK 和 Runtime interface 完成 Nova 依赖的链接与执行验收；
 - Native ABI contract 仍需编译器或独立工具生产，之后才能开放 native 依赖链接。
 
-### M5：发布和 CI
+### M5：发布和 CI（已落地基础设施）
 
-- 多平台 `nvp` 二进制；
-- 可复现安装包；
-- clean-room 解压构建；
-- 缓存污染和供应链测试；
-- 与 `nvc`/backend/nvld 版本兼容矩阵。
+- NVP 是 Python 3.11+ 标准库工具，发行物为跨平台源码 zip，不是编译二进制；
+- `tools/package-release.py` 生成确定性 `nvp-<version>-src.zip`、`SOURCE_INFO.json` 和 `SHA256SUMS`；
+- CI 在 Ubuntu Python 3.11/3.12 跑单元测试，并对 zip 做 clean-room 解压、`--version` 和回归；
+- 单元测试覆盖 tar 穿越/符号链接/重复条目、缓存损坏、锁回滚和来源摘要；
+- 与 NVC/backend/NVLD 的目标、ABI、对象协议和工具版本兼容矩阵见 [发布说明](../releasing.md) 和[使用手册](使用手册.md)。
 
 ## 22. 首版验收标准
 
@@ -929,14 +929,17 @@ verified .o + metadata + runtime → nvld → executable
 
 以下事项不能由本设计单方面冻结：
 
-- `nvld` 的正式输入文件格式和符号/重定位支持；
-- 注册表认证、签名算法和信任根分发；
+- 注册表认证、签名算法、信任根分发和远程发布协议；
 - 原生包沙箱的具体实现；
-- 生产 Runtime 的发布包和版本兼容策略；
+- 生产 Runtime 的发布包和长期版本兼容策略；
 - 多目标 profile 的 ABI 和运行时矩阵；
 - 共享库、动态包和插件；
 - 包级循环依赖是否在未来支持；
 - 包元数据与语言规范中导出元数据的最终字段集合。
+
+`nvld` 的请求 schema 1、`nvc-nova-2.0-elf-v1` 对象协议和 `nova-runtime-v1` Runtime family
+已由 [NVLD 工程契约](https://github.com/nova-compiler-linker/nvld/blob/main/docs/engineering-contract.md)
+和 `nvld --capabilities` 冻结；NVP 只消费这些显式能力，不自行推断。
 
 任何涉及语言语义、ABI 或链接器行为的冲突，必须回到相应规范板块和
 跨团队接口评审，不通过 `nvp` 默认行为偷偷作出裁决。

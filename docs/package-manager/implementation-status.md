@@ -55,7 +55,13 @@
   编译器依赖扫描纳入系统/项目头文件摘要；原生对象也有校验过的内容缓存。
 - `nvp run` 要求本次 NVC/NVLD build 成功，并校验报告中的产物摘要后才运行程序；
   参数通过 argv 传递，不经 shell。
-- Python 回归使用 `python3 -m unittest discover -s tests -p 'test_nvp.py' -v` 运行，共 43 项。
+- `nvp publish` 生成确定性包归档并更新本地 `format: 1` registry index；重复发布同一内容幂等，
+  同版本不同摘要拒绝，path 依赖和 workspace root 拒绝作为单包发布。
+- Python 回归使用 `python3 -m unittest discover -s tests -p 'test_nvp.py' -v` 运行，共 44 项，本机 44/44 通过。
+- `nvp --version` 报告 `nvp 0.1.0`；版本常量在 `tools/nvp.py` 的 `NVP_VERSION`。
+- CI 覆盖 Ubuntu Python 3.11/3.12、语法编译、`git diff --check` 和源码包冒烟；macOS 由 `NVP_MACOS_RUNNER` 启用。
+- `tools/package-release.py` 生成确定性 `nvp-<version>-src.zip`、`SOURCE_INFO.json`、`SHA256SUMS` 和可选 GPG 签名；release 工作流由 `v<version>` tag 触发。
+- `LICENSE` / `NOTICE` 采用 Apache-2.0，与 NVC/NVLD 交付一致。
 - `tests/integration/check_nvp_toolchain.py` 使用真实 NVC CLI 和明确标注的 backend/NVLD 替身，
   验证 NVP→NVC executable 参数、ABI 声明交接与构建报告；不替代真实 NVLD 链接验收。
 - `tests/integration/check_nvp_real_backend.py` 使用真实 NVC/LLVM 18 backend 生成并检查 ELF 对象，
@@ -77,7 +83,8 @@
   只处理受限接口结构和简单本地别名，不能替代编译器。
 - 原生编译的 OS 级沙箱隔离和 ABI 自动推断。显式 `--allow-native` 是授权开关，
   不是沙箱；不可信 native 源仍需在隔离构建环境中运行。
-- `nvp publish`、正式跨工具 lock/index 格式兼容保证。
+- 远程 registry 发布、认证、签名和正式跨工具 lock/index 兼容保证；当前 `nvp publish`
+  只面向显式本地 index。
 - NVP 不实现 `nvld`、ELF 符号解析/重定位；真实 executable pipeline 通过显式 NVC/NVLD
   工具接入；Nova 依赖的真实端到端链接已验收，native 依赖端到端链接尚未交付。
 
@@ -102,13 +109,19 @@ git diff --check
 测试使用调用它的解释器运行 NVP CLI。独立仓库当前未继承 NVC 的根 `CMakeLists.txt`，
 因此没有 `ctest` 注册；集成检查通过 `tests/integration/` 中的脚本直接运行。
 
-Python 回归共 43 项。真实工具检查的命令和边界见
-[《测试与扩展边界》](../architecture/09-testing-and-extension.md)。
+Python 回归共 44 项，本机（macOS）44/44 通过。CI 在 Ubuntu Python 3.11/3.12 上运行同一套回归，
+并增加语法编译、`git diff --check` 和源码包冒烟；macOS 任务由 `NVP_MACOS_RUNNER` 变量启用。
+真实工具检查的命令和边界见[《测试与扩展边界》](../architecture/09-testing-and-extension.md)。
 
-真实 NVLD 验收使用外部 checkout（提交 `ddc2426`，工具版本 `0.1.0-dev`），未修改、
+真实 NVLD 验收记录使用外部 checkout（提交 `ddc2426`，工具版本 `0.1.0-dev`），未修改、
 未合并进本仓库；SDK 由本机 GNU CRT、GCC 15.2 静态库和 `runtime/src/Runtime.cpp`
 编译的 Runtime 归档组成，Runtime interface 由 NVLD 的外部生成工具产出。验收在 Linux
 x86-64 上实际执行了：最小程序返回 7、`println` 输出 `hello 3`、`nvp run` 转发退出码、
 Nova path 依赖对象绑定并链接、workspace 成员配合 build/link cache 与 map/trace、
 重复链接摘要一致，以及工具缺失、能力拒绝和失败链接。该结果证明功能正确性，
 不是性能结论，也不代表其他 OS/profile 或 native 依赖链接已支持。
+
+当前 nvld main 已推进到 `81bfe6c`（N2 fast sidecar、N3 hot-first seed、发行与 CI 改造）；
+上表的 `ddc2426` 是历史验收边界。用当前 nvld 重跑 `check_nvp_real_nvld.py` 应作为最终交叉验收，
+在此之前不把两个版本的结果混写。本地 `nvp publish` 已实现；远程 registry、认证/签名和
+Native 依赖端到端链接仍是明确未实现项，见 [README](../../README.md) 与[使用手册](使用手册.md)。

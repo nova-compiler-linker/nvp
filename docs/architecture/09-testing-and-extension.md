@@ -18,7 +18,7 @@ python3 -m unittest discover -s tests -p 'test_nvp.py' -v
 git diff --check
 ```
 
-当前 `tests/test_nvp.py` 共 43 项测试，主要通过调用真实 NVP CLI 和临时文件系统验证行为，而不是只测试内部函数。
+当前 `tests/test_nvp.py` 共 44 项测试，主要通过调用真实 NVP CLI 和临时文件系统验证行为，而不是只测试内部函数。
 
 覆盖范围：
 

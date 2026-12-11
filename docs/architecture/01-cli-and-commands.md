@@ -44,6 +44,7 @@ Python 3.11 以下会在导入 `tomllib` 时直接退出，因为当前实现依
 | `add` | `mutate_dependencies` | 修改 manifest、重建 lock，失败回滚 |
 | `remove` | `mutate_dependencies` | 修改 manifest、重建 lock，失败回滚 |
 | `update` | `command_update` | 更新全部或指定 registry 包的 lock |
+| `publish` | `command_publish` | 生成本地 registry 归档并更新 `format: 1` index |
 | `clean` | `command_clean` | 删除 `.nvp/build`，可选删除 `.nvp/cache` |
 
 `resolve`、`metadata`、`fetch`、`build` 和 `run` 支持 `--locked` 或 `--frozen`。`--frozen` 在内部同时打开离线与锁定模式。

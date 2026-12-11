@@ -1,0 +1,13 @@
+NVP — The Nova package manager
+Copyright 2026 NVP contributors.
+
+Original project code and documentation are made available under the
+Apache License, Version 2.0 (see LICENSE).
+
+NVP uses only the Python standard library and does not vendor third-party
+source code. Package archives, registries and Git checkouts consumed by NVP
+retain their own licenses and provenance; NVP verifies digests and extraction
+safety but does not grant rights to those materials.
+
+Use of the Nova name or logo does not imply endorsement. This notice does not
+modify the Apache License or grant additional trademark rights.

@@ -2,6 +2,8 @@
 
 本文描述当前 `nvp` 实现的职责模块、数据契约和端到端控制流。架构按逻辑职责划分；当前物理实现主要集中在 `tools/nvp.py`，`tools/backend_bridge.py` 是唯一独立的工具桥接脚本。
 
+![NVP 端到端流水线](pipeline.png) · [可编辑 draw.io](pipeline.drawio)
+
 ## 1. 系统定位
 
 `nvp` 是构建编排器，不是编译器或 linker：
@@ -202,6 +204,7 @@ CLI
 | `NVP-E-LOCK`、`NVP-E-REGISTRY` | 锁与本地 registry |
 | `NVP-E-GIT`、`NVP-E-FETCH` | Git 获取与离线来源 |
 | `NVP-E-ARCHIVE`、`NVP-E-INTEGRITY` | 归档安全与完整性 |
+| `NVP-E-PUBLISH` | 本地 registry 发布冲突或不支持的包形态 |
 | `NVP-E-CACHE`、`NVP-E-SOURCE`、`NVP-E-PATH` | 缓存、源树与路径边界 |
 | `NVP-E-COMPILE`、`NVP-E-TOOLCHAIN` | 编译与工具快照 |
 | `NVP-E-NATIVE` | Native 接口与编译 |

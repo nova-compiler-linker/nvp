@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import gzip
 import io
 import hashlib
 import json
@@ -2394,6 +2395,107 @@ def command_metadata(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def _publish_archive(package: Package, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix=".nvp-publish-", suffix=".tar.gz",
+                                         dir=destination.parent, delete=False) as raw:
+            temporary = Path(raw.name)
+        with temporary.open("wb") as raw:
+            with gzip.GzipFile(filename="", fileobj=raw, mode="wb",
+                               compresslevel=9, mtime=0) as compressed:
+                with tarfile.open(fileobj=compressed, mode="w",
+                                  format=tarfile.PAX_FORMAT) as stream:
+                    for path in sorted(package.root.rglob("*")):
+                        relative = path.relative_to(package.root)
+                        if (not relative.parts
+                                or relative.parts[0] in (".git", ".hg", ".svn", ".nvp", "build")
+                                or relative == Path("nvp.lock")):
+                            continue
+                        if path.is_symlink():
+                            raise fail("NVP-E-PUBLISH",
+                                       f"symlinks cannot be published: {relative.as_posix()}")
+                        info = tarfile.TarInfo(relative.as_posix())
+                        info.mtime = 0
+                        info.uid = info.gid = 0
+                        info.uname = info.gname = ""
+                        if path.is_dir():
+                            info.type = tarfile.DIRTYPE
+                            info.mode = 0o755
+                            stream.addfile(info)
+                        elif path.is_file():
+                            info.size = path.stat().st_size
+                            info.mode = 0o755 if os.access(path, os.X_OK) else 0o644
+                            with path.open("rb") as handle:
+                                stream.addfile(info, handle)
+        temporary.replace(destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _registry_index(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {"format": 1, "packages": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"),
+                          object_pairs_hook=_unique_json_object)
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        raise fail("NVP-E-REGISTRY", f"invalid registry index {path}: {error}") from error
+    if (not isinstance(data, dict) or data.get("format") != 1
+            or not isinstance(data.get("packages"), dict)
+            or set(data) != {"format", "packages"}):
+        raise fail("NVP-E-REGISTRY", "registry index must use format 1 and contain packages")
+    return data
+
+
+def command_publish(args: argparse.Namespace) -> int:
+    root = canonical(Path(args.manifest).parent if args.manifest else Path.cwd())
+    package = load_package(root)
+    if package.workspace_members:
+        raise fail("NVP-E-PUBLISH", "workspace roots cannot be published as a single package")
+    for dependency in package.dependencies:
+        if dependency.path is not None:
+            raise fail("NVP-E-PUBLISH",
+                       f"path dependency {dependency.name} cannot be published")
+    index_path = canonical(Path(args.registry_index))
+    registry_root = index_path.parent
+    archive_dir = canonical(Path(args.archive_dir)) if args.archive_dir else registry_root / "archives"
+    if not under(archive_dir, registry_root):
+        raise fail("NVP-E-PUBLISH", "archive directory must stay inside the registry root")
+    archive = archive_dir / f"{package.name}-{package.version}.tar.gz"
+    _publish_archive(package, archive)
+    digest = sha256_file(archive)
+    relative = archive.relative_to(registry_root).as_posix()
+    index = _registry_index(index_path)
+    candidates = index["packages"].setdefault(package.name, [])
+    if not isinstance(candidates, list):
+        raise fail("NVP-E-REGISTRY", f"registry candidates for {package.name} must be a list")
+    for candidate in candidates:
+        if isinstance(candidate, dict) and candidate.get("version") == package.version:
+            if candidate.get("sha256") == digest:
+                print(json.dumps({"package": package.identity, "archive": relative,
+                                  "sha256": digest, "status": "unchanged"}, indent=2))
+                return 0
+            raise fail("NVP-E-PUBLISH",
+                       f"{package.identity} already exists with a different digest")
+    candidates.append({
+        "version": package.version,
+        "archive": relative,
+        "sha256": digest,
+        "target": args.target,
+        "abi": args.abi,
+        "kind": package.kind,
+    })
+    candidates.sort(key=lambda item: version_key(str(item["version"])))
+    write_atomic(index_path, json.dumps(index, indent=2, sort_keys=True) + "\n")
+    print(json.dumps({"package": package.identity, "archive": relative,
+                      "sha256": digest, "status": "published"}, indent=2))
+    return 0
+
+
 def command_clean(args: argparse.Namespace) -> int:
     root = canonical(Path(args.manifest).parent if args.manifest else Path.cwd())
     build_root = root / ".nvp" / "build"
@@ -2417,6 +2519,7 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("--allow-network", action="store_true",
                         help="allow pinned HTTPS git fetches")
     command = argparse.ArgumentParser(prog="nvp")
+    command.add_argument("--version", action="version", version=f"nvp {NVP_VERSION}")
     sub = command.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init")
     init.add_argument("name")
@@ -2453,6 +2556,10 @@ def parser() -> argparse.ArgumentParser:
     update = sub.add_parser("update", parents=[common])
     update.add_argument("packages", nargs="*")
     update.set_defaults(function=command_update)
+    publish = sub.add_parser("publish", parents=[common])
+    publish.add_argument("--registry-index", required=True)
+    publish.add_argument("--archive-dir", default=None)
+    publish.set_defaults(function=command_publish)
     def add_build_options(item: argparse.ArgumentParser) -> None:
         item.add_argument("--locked", action="store_true")
         item.add_argument("--frozen", action="store_true")

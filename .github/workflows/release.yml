@@ -1,0 +1,151 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate tag and version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check tag format, ancestry and NVP version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "invalid release tag: $tag" >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          project=$(sed -n 's/^NVP_VERSION = "\([0-9.]*\)"/\1/p' tools/nvp.py)
+          if [ "$version" != "$project" ]; then
+            echo "tag $tag does not match NVP_VERSION $project" >&2
+            exit 1
+          fi
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "release tag must point to a commit on main" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build source archive
+    needs: validate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test
+        run: |
+          python -m unittest discover -s tests -p 'test_nvp.py' -v
+          git diff --check
+      - name: Package
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: |
+          set -euo pipefail
+          gpg_args=()
+          if [ -n "${GPG_PRIVATE_KEY:-}" ]; then
+            printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+            if [ -z "${GPG_KEY_ID:-}" ]; then
+              echo "GPG_KEY_ID is required when GPG_PRIVATE_KEY is set" >&2
+              exit 1
+            fi
+            gpg_args+=(--gpg-key "$GPG_KEY_ID")
+          fi
+          python tools/package-release.py \
+            --output dist \
+            --version "$VERSION" \
+            --tag "$GITHUB_REF_NAME" \
+            --require-clean \
+            --source-date-epoch "$(git log -1 --format=%ct)" \
+            "${gpg_args[@]}"
+          (cd dist && sha256sum -c ./*.sha256)
+      - name: Upload release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-nvp
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate release notes
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          prev=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then range="$prev..$GITHUB_REF_NAME"; else range="$GITHUB_REF_NAME"; fi
+          {
+            echo "# NVP $VERSION"
+            echo
+            echo "- Python: 3.11+"
+            echo "- Target profile: \`x86_64-unknown-linux-gnu\`"
+            echo "- Runtime ABI: \`nova-runtime-v1\`"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Tag: \`$GITHUB_REF_NAME\`"
+            echo
+            echo "## Changes"
+            echo
+            git log --pretty=format:'- %s (%h)' "$range"
+            echo
+            echo
+            echo "## Artifact"
+            echo
+            echo "The source zip contains \`tools/\`, \`docs/\`, \`tests/\`,"
+            echo "\`README.md\`, \`LICENSE\`, \`NOTICE\`, \`SOURCE_INFO.json\` and"
+            echo "\`SHA256SUMS\`.  NVP has no compiled binary and runs directly"
+            echo "with Python 3.11 or newer."
+          } > release-notes.md
+          cat release-notes.md
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          args=(--verify-tag --title "NVP $VERSION" --notes-file release-notes.md
+                --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA")
+          if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* "${args[@]}"

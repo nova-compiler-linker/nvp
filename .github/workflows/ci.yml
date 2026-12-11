@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux / Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests
+        run: python -m unittest discover -s tests -p 'test_nvp.py' -v
+      - name: Syntax and whitespace
+        run: |
+          python -m compileall -q tools tests
+          git diff --check
+
+  macos:
+    name: macOS / Python ${{ matrix.python }}
+    # Private-repo plans may not provide macOS runners.  Set NVP_MACOS_RUNNER
+    # to a supported label (for example macos-14) to enable this job.
+    if: vars.NVP_MACOS_RUNNER != ''
+    runs-on: ${{ vars.NVP_MACOS_RUNNER || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests
+        run: python -m unittest discover -s tests -p 'test_nvp.py' -v
+
+  package-smoke:
+    name: Source package smoke
+    runs-on: ubuntu-24.04
+    needs: linux
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build source archive
+        run: |
+          python tools/package-release.py --output dist --require-clean
+          (cd dist && sha256sum -c ./*.sha256)
+          unzip -l dist/*.zip | head -20
+      - name: Clean-room unpack and test
+        run: |
+          set -euo pipefail
+          mkdir unpack
+          unzip -q dist/*.zip -d unpack
+          package=$(find unpack -maxdepth 1 -mindepth 1 -type d | head -1)
+          cd "$package"
+          ./tools/nvp --version
+          python -m unittest discover -s tests -p 'test_nvp.py'
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: nvp-source-package
+          path: dist
+          if-no-files-found: error

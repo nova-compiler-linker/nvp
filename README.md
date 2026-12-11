@@ -2,7 +2,7 @@
 
 `nvp` 是 Nova 语言的包管理器，负责项目清单、依赖解析、锁文件、来源校验、内容缓存、构建编排和工具链接入。它把确定的包与源码输入交给 `nvc`、backend 和 `nvld`，不自行实现 Nova 编译器、Runtime 或 ELF linker。
 
-完整的安装、配置、依赖工作流、构建交付、安全边界与验收说明见[产品与交付手册](docs/package-manager/使用手册.md)。
+当前版本 **0.1.0**。CI 与发行入口：[CI 状态](https://github.com/nova-compiler-linker/nvp/actions/workflows/ci.yml) · [下载 Release](https://github.com/nova-compiler-linker/nvp/releases)。完整的安装、配置、依赖工作流、构建交付、安全边界与验收说明见[产品与交付手册](docs/package-manager/使用手册.md)。
 
 当前实现使用 Python 3.11+ 标准库，目标 profile 固定为：
 
@@ -25,8 +25,9 @@
 | NVC 编译编排、IR/manifest 生成、可选 backend 对象 | 已实现 |
 | Nova 依赖对象绑定与 NVC/NVLD 可执行文件链接 | 已实现 |
 | `nvp run` 新鲜产物校验后执行程序 | 已实现 |
+| 本地 registry 发布 `nvp publish` | 已实现（生成归档并更新 format 1 本地 index） |
 | Native C/C++ 编译与 `.novai` 受限结构检查 | 已实现，但 native 依赖链接未实现 |
-| 远程 registry、认证、签名、发布协议 | 未实现 |
+| 远程 registry、认证、签名、远程发布协议 | 未实现 |
 | Git commit 签名验证 | 未实现 |
 | Native ABI contract 生成与 native 依赖端到端链接 | 未实现 |
 
@@ -37,6 +38,7 @@
 要求 Python 3.11 或更新版本。仓库根目录即可运行，无需安装 Python 包：
 
 ```sh
+./tools/nvp --version
 ./tools/nvp --help
 ```
 
@@ -70,6 +72,16 @@ main = "src/main.nova"
 target = "x86_64-unknown-linux-gnu"
 abi = "nova-runtime-v1"
 ```
+
+## 发布到本地 registry
+
+```sh
+./tools/nvp publish \
+  --manifest ./lib/nvp.toml \
+  --registry-index ./registry/index.json
+```
+
+命令生成确定性 `archives/<name>-<version>.tar.gz`，计算 SHA-256，并把 `version/archive/sha256/target/abi/kind` 写入 `format: 1` index。重复发布同一内容为幂等；同一版本不同摘要会拒绝。path 依赖和 workspace root 不能作为单个包发布；远程 registry 发布仍未实现。
 
 ## 构建与链接
 
@@ -116,6 +128,7 @@ nvp fetch     获取并校验来源，不编译
 nvp add       添加依赖并重建锁文件
 nvp remove    移除依赖并重建锁文件
 nvp update    更新全部或指定 registry 包
+nvp publish   生成本地 registry 归档并更新 index
 nvp build     准备 IR/manifest/对象，或显式链接
 nvp run       构建、校验并运行可执行文件
 nvp clean     清理构建产物，可选清理缓存
@@ -130,20 +143,24 @@ nvp clean     清理构建产物，可选清理缓存
 ├── tools/
 │   ├── nvp                   # POSIX 启动脚本
 │   ├── nvp.py                # CLI 与包管理器主体
-│   └── backend_bridge.py     # NVP 与独立 backend 的校验桥接
+│   ├── backend_bridge.py     # NVP 与独立 backend 的校验桥接
+│   └── package-release.py    # 确定性源码发行包
 ├── tests/
-│   ├── test_nvp.py           # 43 项单元回归
+│   ├── test_nvp.py           # 44 项单元回归
 │   └── integration/          # 真实工具或明确标注替身的集成检查
 ├── docs/
-│   ├── architecture/         # 分模块架构文档
+│   ├── architecture/         # 分模块架构文档与流程图
 │   └── package-manager/      # 设计、实现状态与使用手册
-├── .gitignore
+├── .github/                  # CI 与 tag 发布工作流
+├── LICENSE / NOTICE
 └── README.md
 ```
 
 `tools/nvp.py` 目前是单文件实现。架构文档按职责而不是按物理包划分模块，便于将来在不改变行为的前提下拆分包结构。
 
 ## 架构导航
+
+![NVP 端到端流水线](docs/architecture/pipeline.png)
 
 先阅读[架构总览](docs/architecture/README.md)，再按模块深入：
 
@@ -179,4 +196,4 @@ git diff --check
 
 集成脚本位于 `tests/integration/`。其中真实 NVC、backend 或 NVLD 验收需要外部工具路径和环境变量；使用替身的脚本会明确标注其验证范围。独立仓库当前没有继承 NVC 的根 `CMakeLists.txt`，因此不假定存在 `ctest` 注册。
 
-更多设计背景见[设计说明](docs/package-manager/design.md)，开发约定见[包管理器开发约定](docs/package-manager/AGENTS.md)。
+更多设计背景见[设计说明](docs/package-manager/design.md)；发行流程见[发布说明](docs/releasing.md)，Benchmark 与验证边界见[实现状态](docs/package-manager/implementation-status.md)。

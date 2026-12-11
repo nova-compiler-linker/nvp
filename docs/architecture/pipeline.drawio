@@ -1,0 +1,105 @@
+<mxfile host="drawio" modified="2026-12-11T00:00:00.000Z" agent="NVP" version="30.3.13">
+  <diagram id="nvp-pipeline" name="NVP pipeline">
+    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="900" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="NVP complete pipeline | resolve → fetch → build → link → run" style="text;html=1;fontSize=26;fontStyle=1;align=left;verticalAlign=middle;fontColor=#1A2733;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="1200" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="subtitle" value="Deterministic package graph, verified sources, explicit toolchain handoff, digest-checked execution." style="text;html=1;fontSize=15;align=left;verticalAlign=middle;fontColor=#52616B;" vertex="1" parent="1">
+          <mxGeometry x="40" y="60" width="1200" height="25" as="geometry" />
+        </mxCell>
+
+        <mxCell id="in-manifest" value="Project inputs&#xa;nvp.toml · nvp.lock format 2&#xa;package, targets, registries, dependencies" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#7CB342;fontSize=13;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="40" y="120" width="300" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="in-lock" value="Package sources&#xa;local registry · Git commit · path · workspace" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#7CB342;fontSize=13;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="380" y="120" width="340" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="in-sources" value="Toolchain inputs&#xa;nvc · backend · nvld · SDK / Runtime interface" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#7CB342;fontSize=13;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="1060" y="120" width="300" height="90" as="geometry" />
+        </mxCell>
+
+        <mxCell id="resolve" value="1 · Resolve&#xa;SemVer selection, workspace, single-version graph&#xa;lock/frozen policy, source digest" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#64B5F6;fontSize=14;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="40" y="270" width="300" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="fetch" value="2 · Fetch + cache&#xa;SHA-256, tar traversal/symlink rejection&#xa;atomic publish, concurrent lock" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#64B5F6;fontSize=14;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="380" y="270" width="300" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="build" value="3 · Build plan&#xa;collect Nova modules; nvc → IR + manifest&#xa;optional backend → verified .o" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#64B5F6;fontSize=14;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="720" y="270" width="300" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="link" value="4 · Link&#xa;nvld-object-bind → nvld-compiler-link&#xa;static Linux x86-64 ELF" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#64B5F6;fontSize=14;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="1060" y="270" width="300" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="run" value="5 · Run / verify&#xa;re-check report and output digest&#xa;argv execution, no shell" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#64B5F6;fontSize=14;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="1400" y="270" width="160" height="120" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#455A64;strokeWidth=2;" edge="1" parent="1" source="resolve" target="fetch">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#455A64;strokeWidth=2;" edge="1" parent="1" source="fetch" target="build">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#455A64;strokeWidth=2;" edge="1" parent="1" source="build" target="link">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#455A64;strokeWidth=2;" edge="1" parent="1" source="link" target="run">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="to-resolve" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;dashed=1;strokeColor=#78909C;" edge="1" parent="1" source="in-manifest" target="resolve">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="lock-resolve" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;dashed=1;strokeColor=#78909C;" edge="1" parent="1" source="in-lock" target="fetch">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="sources-fetch" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;dashed=1;strokeColor=#78909C;" edge="1" parent="1" source="in-sources" target="link">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="out-build" value=".nvp/build/&lt;target&gt;/&#xa;IR · manifest · object · nvp-build.json" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF3E0;strokeColor=#FB8C00;fontSize=13;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="720" y="480" width="300" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="out-cache" value=".nvp/cache/&#xa;content-addressed source + artifact cache" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF3E0;strokeColor=#FB8C00;fontSize=13;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="380" y="480" width="300" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="out-exec" value="Executable / run result&#xa;static ELF + verified digest" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF3E0;strokeColor=#FB8C00;fontSize=13;align=left;spacingLeft=16;" vertex="1" parent="1">
+          <mxGeometry x="1060" y="480" width="300" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="build-out" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;dashed=1;strokeColor=#FB8C00;" edge="1" parent="1" source="build" target="out-build">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="fetch-cache" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;dashed=1;strokeColor=#FB8C00;" edge="1" parent="1" source="fetch" target="out-cache">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="link-exec" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;dashed=1;strokeColor=#FB8C00;" edge="1" parent="1" source="link" target="out-exec">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="boundary" value="Security and determinism boundary" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FAFAFA;strokeColor=#B0BEC5;fontSize=13;fontStyle=1;align=left;verticalAlign=top;spacingLeft=16;spacingTop=10;" vertex="1" parent="1">
+          <mxGeometry x="40" y="620" width="1520" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="boundary-text" value="No arbitrary package scripts · native compile only with explicit --allow-native and explicit compiler · target/ABI never inferred from host&#xa;registry is an explicit local format:1 index · Git needs a full commit and explicit --allow-network · report distinguishes unavailable / rejected / failed" style="text;html=1;fontSize=13;align=left;verticalAlign=top;fontColor=#37474F;" vertex="1" parent="1">
+          <mxGeometry x="60" y="655" width="1480" height="70" as="geometry" />
+        </mxCell>
+
+        <mxCell id="legend" value="Legend" style="text;html=1;fontSize=13;fontStyle=1;align=left;verticalAlign=middle;fontColor=#37474F;" vertex="1" parent="1">
+          <mxGeometry x="40" y="770" width="80" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-input" value="Input / source" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E8F5E9;strokeColor=#7CB342;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="120" y="765" width="150" height="35" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-core" value="NVP core stage" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E3F2FD;strokeColor=#64B5F6;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="290" y="765" width="150" height="35" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-output" value="Output / cache" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF3E0;strokeColor=#FB8C00;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="460" y="765" width="150" height="35" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
