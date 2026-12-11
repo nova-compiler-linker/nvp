@@ -10,8 +10,8 @@
 <p align="center">确定性依赖解析、内容缓存、构建编排与本地 registry 发布。</p>
 
 <p align="center">
-  <a href="https://github.com/nova-compiler-linker/nvp/actions/workflows/ci.yml"><img src="https://github.com/nova-compiler-linker/nvp/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/nova-compiler-linker/nvp/releases"><img src="https://img.shields.io/github/v/release/nova-compiler-linker/nvp?display_name=tag" alt="Release"></a>
+  <a href="https://github.com/nova-compiler-linker/nvp/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/workflow-GitHub%20Actions-2088FF" alt="GitHub Actions"></a>
+  <a href="https://github.com/nova-compiler-linker/nvp/releases"><img src="https://img.shields.io/badge/release-v0.1.2-blue" alt="Release v0.1.2"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python">
 </p>

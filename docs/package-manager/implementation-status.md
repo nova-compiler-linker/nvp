@@ -58,7 +58,7 @@
 - `nvp publish` 生成确定性包归档并更新本地 `format: 1` registry index；重复发布同一内容幂等，
   同版本不同摘要拒绝，path 依赖和 workspace root 拒绝作为单包发布。
 - Python 回归使用 `python3 -m unittest discover -s tests -p 'test_nvp.py' -v` 运行，共 44 项，本机 44/44 通过。
-- `nvp --version` 报告 `nvp 0.1.1`；版本常量在 `tools/nvp.py` 的 `NVP_VERSION`。
+- `nvp --version` 报告 `nvp 0.1.2`；版本常量在 `tools/nvp.py` 的 `NVP_VERSION`。
 - CI 覆盖 Ubuntu Python 3.11/3.12、语法编译、`git diff --check` 和源码包冒烟；macOS 由 `NVP_MACOS_RUNNER` 启用。
 - `tools/package-release.py` 生成确定性 `nvp-<version>-src.zip`、`SOURCE_INFO.json`、`SHA256SUMS` 和可选 GPG 签名；release 工作流由 `v<version>` tag 触发。
 - `LICENSE` / `NOTICE` 采用 Apache-2.0，与 NVC/NVLD 交付一致。

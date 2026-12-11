@@ -38,7 +38,7 @@ SUPPORTED_TARGET = "x86_64-unknown-linux-gnu"
 SUPPORTED_ABI = "nova-runtime-v1"
 NVLD_PROTOCOL_ABI = "nvc-nova-2.0-elf-v1"
 NVLD_REQUIRED_EXTENSION = "nvc-2.0-static-link"
-NVP_VERSION = "0.1.1"
+NVP_VERSION = "0.1.2"
 LOCK_FORMAT = 2
 
 
