@@ -44,10 +44,6 @@ cd nvp
 
 [使用手册](docs/package-manager/使用手册.md) · [架构总览](docs/architecture/README.md) · [构建与发行](docs/releasing.md) · [实现状态](docs/package-manager/implementation-status.md)
 
-## 状态
-
-目标固定为 `x86_64-unknown-linux-gnu` / `nova-runtime-v1`，Python 3.11+。远程 registry、认证/签名、远程发布协议和 Native 依赖端到端链接是明确非目标。
-
 ## 许可证
 
 [Apache-2.0](LICENSE) · [NOTICE](NOTICE)
